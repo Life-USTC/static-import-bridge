@@ -6,23 +6,21 @@ On `jp-2`, the webhook verifies signed publication notifications and queues them
 
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
-## Move the existing service on jp-2
+## Image releases and jp-2 deployment
 
-Clone this repository alongside the current importer checkout. From the new checkout, build a candidate without replacing the serving image.
+A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
 
-```sh
-STATIC_IMPORT_IMAGE=life-ustc-static-import:bridge-candidate \
-  docker compose --env-file server-contract.env -f deploy/static-import/compose.yml build worker
-```
-
-On `jp-2`, stop `static-import-update.timer` and let any active update and import finish. Record the running image ID and keep the old checkout. Stop `static-import.service` before installing the units from the new checkout.
+On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units.
 
 ```sh
+sudo docker pull ghcr.io/life-ustc/static-import-bridge:main
+# After stopping the old timer and service:
 sudo sh deploy/static-import/install.sh
-docker tag life-ustc-static-import:bridge-candidate life-ustc-static-import:local
 sudo systemctl start static-import.service
 curl --fail http://127.0.0.1:8787/healthz
-docker compose --env-file server-contract.env -f deploy/static-import/compose.yml logs --tail=50 worker
+sudo docker compose -f /etc/life-ustc-static-import/compose.yml logs --tail=50 worker
 ```
 
-Confirm the worker reconciles the current manifest and processes a publication before restarting `static-import-update.timer`. The Compose project name keeps the existing queue and snapshot cache, and the service uses the existing env files and PostgreSQL network. If the handoff fails, stop the new service, install the units from the old checkout, restore the previous image tag and start the old service. Keep the volumes throughout the handoff.
+Confirm the worker reconciles the current manifest and processes a publication, then start `static-import-update.timer`. The timer pulls every five minutes. Compose replaces containers when their image changes and preserves the existing queue and snapshot cache. The existing PostgreSQL network and env files are used for both the initial handoff and subsequent updates.
+
+During the initial handoff, restore the backed-up units and image if the new service fails. After the handoff, pin a known-good release by setting `STATIC_IMPORT_IMAGE=ghcr.io/life-ustc/static-import-bridge:<sha>` in `/etc/life-ustc-static-import/image.env` and running `sudo systemctl start static-import-update.service`. Remove the pin to resume tracking `main`.

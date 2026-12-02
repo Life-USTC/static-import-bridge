@@ -1,11 +1,12 @@
 [Unit]
 Description=Update static snapshot importer containers
-After=docker.service network-online.target
+After=docker.service network-online.target static-import.service
 Requires=docker.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=@STATIC_IMPORT_REPO@
-ExecStart=/bin/sh deploy/static-import/update.sh
+WorkingDirectory=/etc/life-ustc-static-import
+EnvironmentFile=-/etc/life-ustc-static-import/image.env
+ExecStart=/usr/bin/docker compose -f compose.yml up --detach --pull always --quiet-pull --wait --wait-timeout 120
 TimeoutStartSec=15min

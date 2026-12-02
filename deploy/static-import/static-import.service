@@ -7,10 +7,10 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=@STATIC_IMPORT_REPO@
-Environment=STATIC_IMPORT_IMAGE=life-ustc-static-import:local
-ExecStart=/usr/bin/docker compose --env-file server-contract.env -f deploy/static-import/compose.yml up --detach --remove-orphans
-ExecStop=/usr/bin/docker compose --env-file server-contract.env -f deploy/static-import/compose.yml stop
+WorkingDirectory=/etc/life-ustc-static-import
+EnvironmentFile=-/etc/life-ustc-static-import/image.env
+ExecStart=/usr/bin/docker compose -f compose.yml up --detach --wait --wait-timeout 120
+ExecStop=/usr/bin/docker compose -f compose.yml stop
 
 [Install]
 WantedBy=multi-user.target
