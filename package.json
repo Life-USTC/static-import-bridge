@@ -1,0 +1,19 @@
+{
+  "name": "static-import-bridge",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "static:load": "bun run src/static-loader/cli.ts",
+    "static:load:manifest": "bun run src/static-loader/manifest-cli.ts"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "dotenv": "18.0.8",
+    "pg": "8.23.1",
+    "pg-connection-string": "2.14.1",
+    "prisma": "7.10.1",
+    "zod": "4.6.7"
+  }
+}

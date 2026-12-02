@@ -1,0 +1,6 @@
+.agent-work/
+.worktrees/
+.server-contract/
+.env
+node_modules/
+__pycache__/
