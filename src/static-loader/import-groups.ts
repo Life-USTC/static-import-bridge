@@ -9,8 +9,23 @@ export function importGroupDigest(
   const hash = createHash("sha256");
   for (const rows of collections) {
     hash.update("[");
-    for (const row of rows.map((row) => JSON.stringify(row)).sort())
-      hash.update(row).update("\n");
+    // Sort by a copied prefix, resolving ties with the complete serialization.
+    // Holding every serialized official profile at once duplicates hundreds
+    // of MB. UTF-16 preserves JavaScript's string ordering, including surrogates.
+    const ordered = rows.map((row) => ({
+      row,
+      prefix: Buffer.from(JSON.stringify(row).slice(0, 256), "utf16le")
+        .toString("utf16le"),
+    }));
+    ordered.sort((left, right) => {
+      if (left.prefix < right.prefix) return -1;
+      if (left.prefix > right.prefix) return 1;
+      const first = JSON.stringify(left.row);
+      const second = JSON.stringify(right.row);
+      return first < second ? -1 : first > second ? 1 : 0;
+    });
+    for (const { row } of ordered)
+      hash.update(JSON.stringify(row)).update("\n");
     hash.update("]");
   }
   return hash.digest("hex");

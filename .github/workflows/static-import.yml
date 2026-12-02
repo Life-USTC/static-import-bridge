@@ -62,7 +62,7 @@ jobs:
         run: |
           docker run --rm --network none \
             -v "$PWD/tests:/app/tests:ro,Z" \
-            life-ustc-static-import:ci bun test tests/compact-profile.test.ts
+            life-ustc-static-import:ci bun test tests/*.test.ts
       - name: Import demo SQLite and verify committed data
         shell: bash
         run: |
