@@ -8,6 +8,8 @@ Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](s
 
 The importer runs Bun in its low-memory mode, releases cached row graphs between phases, and retains large official-profile JSON documents in compressed form until they are read for merging, hashing or writing. This preserves the original JSON text and import digests while reducing the memory needed for full snapshots.
 
+The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
+
 ## Image releases and jp-2 deployment
 
 A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
