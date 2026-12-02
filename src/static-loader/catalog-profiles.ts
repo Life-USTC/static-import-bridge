@@ -1,4 +1,5 @@
 import type { CourseBuild } from "./mappers";
+import { compactProfile } from "./compact-profile";
 import type { Snapshot } from "./snapshot";
 import { asString, type SnapshotRow } from "./snapshot-values";
 
@@ -165,7 +166,7 @@ function readProfiles<T extends Profile>(
             payload_json: JSON.stringify(supplement(preferred, payload)),
           })
         : profile;
-      combined.set(profile.jwId, merged ?? known ?? profile);
+      combined.set(profile.jwId, compactProfile(merged ?? known ?? profile));
       owners.set(key, profile.jwId);
     }
   }

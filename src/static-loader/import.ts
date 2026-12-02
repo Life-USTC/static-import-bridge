@@ -169,14 +169,6 @@ async function importSnapshot(
   const departments = loadDepartments(snapshot);
 
   const { courses, courseJwIdByParentId } = loadCourses(snapshot);
-  const officialProfiles = loadCatalogProfiles(snapshot);
-  const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
-  const officialProfileCount =
-    officialProfiles.courses.length +
-    officialProfiles.sections.length +
-    officialProfiles.courseIdentityConflicts +
-    officialProfiles.sectionIdentityConflicts;
-  const officialOnlyCourses = officialCourseBuilds(courses, officialProfiles);
   const catalogLookups = loadCatalogLookups(snapshot);
 
   const { teacherTitles, teacherLessonTypes, examBatches } =
@@ -223,6 +215,8 @@ async function importSnapshot(
       adminClassSectionPairs,
     );
   snapshot.clearCachedRows();
+  // Release normalized row graphs before allocating the next import phase.
+  Bun.gc(true);
 
   for (const pair of scheduleInfrastructureTeacherPairs) {
     sectionTeacherPairs.push(pair);
@@ -237,6 +231,17 @@ async function importSnapshot(
         .map((section) => section.jwId),
     ),
   );
+  snapshot.clearCachedRows();
+  // Release normalized row graphs before allocating the next import phase.
+  Bun.gc(true);
+  const officialProfiles = loadCatalogProfiles(snapshot);
+  const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
+  const officialProfileCount =
+    officialProfiles.courses.length +
+    officialProfiles.sections.length +
+    officialProfiles.courseIdentityConflicts +
+    officialProfiles.sectionIdentityConflicts;
+  const officialOnlyCourses = officialCourseBuilds(courses, officialProfiles);
   const plan = {
     sections,
     scheduleGroups,

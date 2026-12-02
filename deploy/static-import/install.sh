@@ -15,6 +15,7 @@ for name in webhook importer; do
   fi
 done
 install -m 644 "$source_dir/compose.yml" "$config_dir/compose.yml"
+install -m 644 "$source_dir/update.py" "$config_dir/update.py"
 for unit in static-import.service static-import-update.service static-import-update.timer; do
   install -m 644 "$source_dir/$unit" "/etc/systemd/system/$unit"
 done
