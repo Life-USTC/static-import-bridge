@@ -6,6 +6,8 @@ On `jp-2`, the webhook verifies signed publication notifications and queues them
 
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
+The importer runs Bun in its low-memory mode, releases cached row graphs between phases, and retains large official-profile JSON documents in compressed form until they are read for merging, hashing or writing. This preserves the original JSON text and import digests while reducing the memory needed for full snapshots.
+
 ## Image releases and jp-2 deployment
 
 A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
@@ -22,5 +24,7 @@ sudo docker compose -f /etc/life-ustc-static-import/compose.yml logs --tail=50 w
 ```
 
 Confirm the worker reconciles the current manifest and processes a publication, then start `static-import-update.timer`. The timer pulls every five minutes. Compose replaces containers when their image changes and preserves the existing queue and snapshot cache. The existing PostgreSQL network and env files are used for both the initial handoff and subsequent updates.
+
+After a healthy update, the timer removes unused Bridge images with the Bridge source label. It retains the current image and the previous deployed image, recorded in `/etc/life-ustc-static-import/previous-images.json`, even across timer runs with no new release. Images used by any container (including stopped containers) or tagged for other repositories are preserved. Failed updates do not prune images. No global Docker prune is run.
 
 During the initial handoff, restore the backed-up units and image if the new service fails. After the handoff, pin a known-good release by setting `STATIC_IMPORT_IMAGE=ghcr.io/life-ustc/static-import-bridge:<sha>` in `/etc/life-ustc-static-import/image.env` and running `sudo systemctl start static-import-update.service`. Remove the pin to resume tracking `main`.
