@@ -14,8 +14,17 @@ for name in webhook importer; do
     install -m 600 /dev/null "$config_dir/$name.env"
   fi
 done
+# Extract the statically linked updater from the same published runtime image.
+# Set STATIC_IMPORT_IMAGE explicitly when installing a pinned release.
+image=${STATIC_IMPORT_IMAGE:-ghcr.io/life-ustc/static-import-bridge:main}
+docker pull "$image"
+container=$(docker create --entrypoint /bin/true "$image")
+trap 'docker rm "$container" >/dev/null; rm -f "$config_dir/static-import-bridge.new"' EXIT HUP INT TERM
+docker cp "$container:/usr/local/bin/static-import-bridge" "$config_dir/static-import-bridge.new"
+chown 0:0 "$config_dir/static-import-bridge.new"
+chmod 755 "$config_dir/static-import-bridge.new"
+mv "$config_dir/static-import-bridge.new" "$config_dir/static-import-bridge"
 install -m 644 "$source_dir/compose.yml" "$config_dir/compose.yml"
-install -m 644 "$source_dir/update.py" "$config_dir/update.py"
 for unit in static-import.service static-import-update.service static-import-update.timer; do
   install -m 644 "$source_dir/$unit" "/etc/systemd/system/$unit"
 done

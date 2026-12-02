@@ -8,5 +8,5 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=/etc/life-ustc-static-import
 EnvironmentFile=-/etc/life-ustc-static-import/image.env
-ExecStart=/usr/bin/python3 /etc/life-ustc-static-import/update.py
+ExecStart=/etc/life-ustc-static-import/static-import-bridge update
 TimeoutStartSec=15min

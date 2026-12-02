@@ -4,6 +4,10 @@ Imports the SQLite snapshots published by [Life-USTC/static](https://github.com/
 
 On `jp-2`, the webhook verifies signed publication notifications and queues them. The worker fetches and verifies the manifest and snapshot, writes through the restricted importer role, and reconciles the current manifest periodically.
 
+The Go executable owns the HTTP webhook, durable SQLite queue, worker lifecycle and image updater. Queue access uses GORM's official SQLite driver; existing queue files are opened without rewriting their schema. Only the worker recovers interrupted deliveries, and deployments must run one worker per queue. Import logs stream immediately, and stopping the worker kills its entire import process group so PostgreSQL can roll back unfinished transactions.
+
+The TypeScript/Bun importer remains the data-plane implementation during the Go migration. Run `go test -race ./...` for queue, signed-delivery, cancellation and image-retention invariants. The image build also runs these tests; CI then exercises the real importer against restricted PostgreSQL grants.
+
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
 The importer runs Bun in its low-memory mode, releases cached row graphs between phases, and retains large official-profile JSON documents in compressed form until they are read for merging, hashing or writing. This preserves the original JSON text and import digests while reducing the memory needed for full snapshots.
@@ -14,7 +18,7 @@ The worker is limited to 2500 MiB of memory with no swap, matching the full-snap
 
 A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
 
-On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units.
+On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units. The installer extracts the statically linked Go executable from the release image for the host updater; no Go or Python installation is required on the host. For a pinned installation, pass `STATIC_IMPORT_IMAGE` to the installer as well.
 
 ```sh
 sudo docker pull ghcr.io/life-ustc/static-import-bridge:main
