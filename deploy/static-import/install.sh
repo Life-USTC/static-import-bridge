@@ -4,7 +4,7 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "install.sh must run as root" >&2
   exit 1
 fi
-source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 config_dir=/etc/life-ustc-static-import
 
 docker compose version >/dev/null

@@ -98,10 +98,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the tested image
         if: inputs.publish
+        shell: bash
         env:
           IMAGE: ghcr.io/life-ustc/static-import-bridge
         run: |
           docker tag life-ustc-static-import:ci "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:$GITHUB_SHA"
+          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "Main has advanced; retaining the current main image tag."
+            exit 0
+          fi
           docker tag life-ustc-static-import:ci "$IMAGE:main"
           docker push "$IMAGE:main"
