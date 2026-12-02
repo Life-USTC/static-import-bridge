@@ -1,0 +1,9 @@
+.git
+.worktrees
+.agent-work
+.server-contract
+.env
+node_modules
+__pycache__
+deploy/static-import/tests
+tests

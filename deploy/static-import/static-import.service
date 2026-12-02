@@ -1,0 +1,16 @@
+[Unit]
+Description=Static snapshot importer containers
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/etc/life-ustc-static-import
+EnvironmentFile=-/etc/life-ustc-static-import/image.env
+ExecStart=/usr/bin/docker compose -f compose.yml up --detach --wait --wait-timeout 120
+ExecStop=/usr/bin/docker compose -f compose.yml stop
+
+[Install]
+WantedBy=multi-user.target

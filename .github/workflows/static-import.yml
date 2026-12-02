@@ -1,0 +1,115 @@
+name: Static import
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+
+jobs:
+  static-import:
+    name: Static import
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: life_ustc_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      OWNER_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/life_ustc_test
+      IMPORTER_DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test static import webhook and worker runtime
+        run: python3 -m unittest discover -s deploy/static-import/tests -p 'test_*.py'
+      - name: Read server database contract revision
+        id: contract
+        run: cat server-contract.env >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Life-USTC/server
+          ref: ${{ steps.contract.outputs.SERVER_CONTRACT_REF }}
+          path: .server-contract
+          sparse-checkout: |
+            prisma
+            src
+            tests/integration/fixtures
+          persist-credentials: false
+      - name: Build static import image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/static-import/Dockerfile
+          build-contexts: server-contract=./.server-contract
+          tags: life-ustc-static-import:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          load: true
+      - name: Import demo SQLite and verify committed data
+        shell: bash
+        run: |
+          snapshot=$(mktemp --suffix=.sqlite)
+          trap 'rm -f "$snapshot"' EXIT
+          python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())' \
+            "$snapshot" < tests/fixtures/static-loader-snapshot.sql
+          chmod a+r "$snapshot"
+
+          docker run --rm --network host \
+            -e DATABASE_URL="$OWNER_DATABASE_URL" \
+            -v "$PWD/.server-contract/prisma:/app/prisma:ro,Z" \
+            -v "$PWD/.server-contract/prisma.config.ts:/app/prisma.config.ts:ro,Z" \
+            life-ustc-static-import:ci bunx prisma migrate deploy
+          psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
+            --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
+
+          docker run --rm --network host \
+            -v "$snapshot:/tmp/demo.sqlite:ro,Z" \
+            -e DATABASE_URL="$IMPORTER_DATABASE_URL" -e STATIC_SNAPSHOT_PATH=/tmp/demo.sqlite \
+            -e ALLOW_SKIPPING_POST_IMPORT_CACHE_PURGE=true \
+            life-ustc-static-import:ci bun run static:load
+
+          actual=$(psql "$OWNER_DATABASE_URL" -XqAt --set=ON_ERROR_STOP=1 --command='
+            SELECT section.code, course."nameCn", semester.code
+            FROM "Section" section
+            JOIN "Course" course ON course.id = section."courseId"
+            JOIN "Semester" semester ON semester.id = section."semesterId"
+            WHERE section."jwId" = 101;')
+          if [ "$actual" != 'FIXTURE.01|Fixture course|202501' ]; then
+            echo "Unexpected imported section: $actual" >&2
+            exit 1
+          fi
+      - name: Log in to GHCR
+        if: inputs.publish
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested image
+        if: inputs.publish
+        shell: bash
+        env:
+          IMAGE: ghcr.io/life-ustc/static-import-bridge
+        run: |
+          docker tag life-ustc-static-import:ci "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$GITHUB_SHA"
+          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "Main has advanced; retaining the current main image tag."
+            exit 0
+          fi
+          docker tag life-ustc-static-import:ci "$IMAGE:main"
+          docker push "$IMAGE:main"
