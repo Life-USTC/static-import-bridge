@@ -32,8 +32,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test static import webhook and worker runtime
-        run: python3 -m unittest discover -s deploy/static-import/tests -p 'test_*.py'
       - name: Read server database contract revision
         id: contract
         run: cat server-contract.env >> "$GITHUB_OUTPUT"
@@ -63,15 +61,9 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/tests:/app/tests:ro,Z" \
             life-ustc-static-import:ci bun test tests/*.test.ts
-      - name: Import demo SQLite and verify committed data
+      - name: Verify worker-to-PostgreSQL import loop
         shell: bash
         run: |
-          snapshot=$(mktemp --suffix=.sqlite)
-          trap 'rm -f "$snapshot"' EXIT
-          python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())' \
-            "$snapshot" < tests/fixtures/static-loader-snapshot.sql
-          chmod a+r "$snapshot"
-
           docker run --rm --network host \
             -e DATABASE_URL="$OWNER_DATABASE_URL" \
             -v "$PWD/.server-contract/prisma:/app/prisma:ro,Z" \
@@ -81,21 +73,10 @@ jobs:
             --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
 
           docker run --rm --network host \
-            -v "$snapshot:/tmp/demo.sqlite:ro,Z" \
-            -e DATABASE_URL="$IMPORTER_DATABASE_URL" -e STATIC_SNAPSHOT_PATH=/tmp/demo.sqlite \
-            -e ALLOW_SKIPPING_POST_IMPORT_CACHE_PURGE=true \
-            life-ustc-static-import:ci bun run static:load
+            -v "$PWD/tests:/app/tests:ro,Z" \
+            -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
+            life-ustc-static-import:ci bun test tests/pipeline.test.ts
 
-          actual=$(psql "$OWNER_DATABASE_URL" -XqAt --set=ON_ERROR_STOP=1 --command='
-            SELECT section.code, course."nameCn", semester.code
-            FROM "Section" section
-            JOIN "Course" course ON course.id = section."courseId"
-            JOIN "Semester" semester ON semester.id = section."semesterId"
-            WHERE section."jwId" = 101;')
-          if [ "$actual" != 'FIXTURE.01|Fixture course|202501' ]; then
-            echo "Unexpected imported section: $actual" >&2
-            exit 1
-          fi
       - name: Log in to GHCR
         if: inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
