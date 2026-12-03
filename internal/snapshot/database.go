@@ -42,6 +42,15 @@ func (d *Database) Close() error {
 	return pool.Close()
 }
 
+func (d *Database) HasTable(ctx context.Context, table string) (bool, error) {
+	if !identifier.MatchString(table) {
+		return false, errors.New("invalid snapshot table")
+	}
+	var count int64
+	err := d.db.WithContext(ctx).Table("sqlite_master").Where("type = ? AND name = ?", "table", table).Count(&count).Error
+	return count > 0, err
+}
+
 // Each streams one row at a time. No table-sized cache survives a phase.
 // Callbacks must not start another query on this single-connection database.
 func (d *Database) Each(ctx context.Context, table string, visit func(Row) error) error {
