@@ -1,7 +1,10 @@
 package importer
 
 import (
+	"database/sql"
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"gorm.io/gorm"
@@ -18,6 +21,54 @@ func TestPostgresInfrastructureRelationships(t *testing.T) {
 	}
 	pool, _ := db.DB()
 	defer pool.Close()
+
+	path := filepath.Join(t.TempDir(), "fixture.sqlite")
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("../../tests/fixtures/static-loader-snapshot.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(string(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	source, err := snapshot.OpenDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	infrastructure, err := LoadInfrastructure(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Transaction(t.Context(), db, func(tx *gorm.DB) error {
+		campuses, err := UpsertCampuses(tx, infrastructure.Campuses)
+		if err != nil {
+			return err
+		}
+		types, err := UpsertRoomTypes(tx, infrastructure.RoomTypes)
+		if err != nil {
+			return err
+		}
+		buildings, err := UpsertBuildings(tx, infrastructure.Buildings, campuses)
+		if err != nil {
+			return err
+		}
+		rooms, err := UpsertRooms(tx, infrastructure.Rooms, buildings, types)
+		if err != nil {
+			return err
+		}
+		if len(rooms) != 1 {
+			t.Fatal("snapshot room not written")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	err = Transaction(t.Context(), db, func(tx *gorm.DB) error {
 		campusJW, buildingJW, typeJW := int64(501), int64(502), int64(503)
 		campuses, err := UpsertCampuses(tx, []Campus{{JwID: campusJW, NameCN: "东区"}})

@@ -48,7 +48,10 @@ func (d *Database) Each(ctx context.Context, table string, visit func(Row) error
 	if !identifier.MatchString(table) {
 		return errors.New("invalid snapshot table")
 	}
-	rows, err := d.db.WithContext(ctx).Table(table).Rows()
+	return eachQuery(ctx, d.db.WithContext(ctx).Table(table), visit)
+}
+func eachQuery(ctx context.Context, query *gorm.DB, visit func(Row) error) error {
+	rows, err := query.Rows()
 	if err != nil {
 		return err
 	}
@@ -94,4 +97,20 @@ func (d *Database) Metadata(ctx context.Context) (map[string]string, error) {
 		return nil
 	})
 	return result, err
+}
+
+// Semesters returns the bounded join scopes used by normalized snapshot tables.
+func (d *Database) Semesters(ctx context.Context, table string) ([]int64, error) {
+	if !identifier.MatchString(table) {
+		return nil, errors.New("invalid snapshot table")
+	}
+	var result []int64
+	err := d.db.WithContext(ctx).Table(table).Distinct("COALESCE(CAST(semester_id AS INTEGER), 0)").Pluck("COALESCE(CAST(semester_id AS INTEGER), 0)", &result).Error
+	return result, err
+}
+func (d *Database) EachSemester(ctx context.Context, table string, semester int64, visit func(Row) error) error {
+	if !identifier.MatchString(table) {
+		return errors.New("invalid snapshot table")
+	}
+	return eachQuery(ctx, d.db.WithContext(ctx).Table(table).Where("COALESCE(CAST(semester_id AS INTEGER), 0) = ?", semester).Order("store_id"), visit)
 }
