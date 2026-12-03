@@ -122,9 +122,59 @@ func TestPostgresExamSnapshotAndRooms(t *testing.T) {
 		if err != nil {
 			return err
 		}
+
+		assignments, classPairs, err := LoadTeacherAssignments(t.Context(), source, map[int64]bool{101: true})
+		if err != nil {
+			return err
+		}
+		if len(assignments) != 1 {
+			t.Fatal("fixture assignment missing")
+		}
+		if err = WriteTeacherAssignments(tx, assignments, sectionIDs, teachers, nil, nil); err != nil {
+			return err
+		}
+		var savedAssignments []TeacherAssignment
+		if err = tx.Where(`"sectionId" = ?`, sectionIDs[101]).Find(&savedAssignments).Error; err != nil {
+			return err
+		}
+		if len(savedAssignments) != 1 || savedAssignments[0].Period == nil || *savedAssignments[0].Period != 1.5 {
+			t.Fatal("assignment period precision")
+		}
+		if err = WriteAdminClassSections(tx, classPairs, sectionIDs, nil); err != nil {
+			return err
+		}
 		schedules, pairs, err := LoadSchedules(t.Context(), source, map[int64]bool{101: true})
 		if err != nil {
 			return err
+		}
+
+		if err = WriteSectionTeachers(tx, pairs, sectionIDs, teachers, []int64{sectionIDs[101]}); err != nil {
+			return err
+		}
+		var teacherRelation SectionTeacher
+		if err = tx.Where(`"sectionId" = ? AND "teacherId" = ?`, sectionIDs[101], teachers[301]).First(&teacherRelation).Error; err != nil {
+			return err
+		}
+		relationID := teacherRelation.ID
+		if err = WriteSectionTeachers(tx, nil, sectionIDs, teachers, []int64{sectionIDs[101]}); err != nil {
+			return err
+		}
+		teacherRelation = SectionTeacher{}
+		if err = tx.First(&teacherRelation, "id = ?", relationID).Error; err != nil {
+			return err
+		}
+		if teacherRelation.RetiredAt == nil {
+			t.Fatal("missing teacher relation not retired")
+		}
+		if err = WriteSectionTeachers(tx, pairs, sectionIDs, teachers, []int64{sectionIDs[101]}); err != nil {
+			return err
+		}
+		teacherRelation = SectionTeacher{}
+		if err = tx.First(&teacherRelation, "id = ?", relationID).Error; err != nil {
+			return err
+		}
+		if teacherRelation.RetiredAt != nil {
+			t.Fatal("returning teacher relation not restored")
 		}
 		if len(schedules) != 1 || len(pairs) != 1 {
 			t.Fatal("fixture schedules/teachers missing")
