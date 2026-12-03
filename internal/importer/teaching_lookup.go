@@ -124,18 +124,18 @@ func LoadTeachingLookups(ctx context.Context, source *snapshot.Database) (Teachi
 	return result, err
 }
 func UpsertTeacherTitles(tx *gorm.DB, items []TeacherTitle) (map[int64]int64, error) {
-	return upsertTeachingRows(tx, items, "TeacherTitle", []string{"nameCn", "nameEn", "code", "enabled"}, func(row TeacherTitle) int64 { return row.JwID })
+	return upsertJWRows(tx, items, "TeacherTitle", []string{"nameCn", "nameEn", "code", "enabled"}, func(row TeacherTitle) int64 { return row.JwID })
 }
 func UpsertTeacherLessonTypes(tx *gorm.DB, items []TeacherLessonType) (map[int64]int64, error) {
-	return upsertTeachingRows(tx, items, "TeacherLessonType", []string{"nameCn", "nameEn", "code", "role", "enabled"}, func(row TeacherLessonType) int64 { return row.JwID })
+	return upsertJWRows(tx, items, "TeacherLessonType", []string{"nameCn", "nameEn", "code", "role", "enabled"}, func(row TeacherLessonType) int64 { return row.JwID })
 }
 func UpsertExamBatches(tx *gorm.DB, items []ExamBatch) (map[int64]int64, error) {
-	return upsertTeachingRows(tx, items, "ExamBatch", []string{"nameCn"}, func(row ExamBatch) int64 { return row.JwID })
+	return upsertJWRows(tx, items, "ExamBatch", []string{"nameCn"}, func(row ExamBatch) int64 { return row.JwID })
 }
 
 // Only the typed entry points above choose tables/columns. Unchanged rows are
 // not rewritten; a separate bounded query returns both changed and existing IDs.
-func upsertTeachingRows[T any](tx *gorm.DB, items []T, table string, columns []string, key func(T) int64) (map[int64]int64, error) {
+func upsertJWRows[T any](tx *gorm.DB, items []T, table string, columns []string, key func(T) int64) (map[int64]int64, error) {
 	ids := map[int64]int64{}
 	changed := []clause.Expression{}
 	for _, column := range columns {
