@@ -35,7 +35,7 @@ func (o *profileObject) set(key string, value any) {
 	}
 	*o = append(*o, pair{key, value})
 }
-func parseProfileJSON(data string) (profileObject, error) {
+func parseOrderedJSON(data string) (any, error) {
 	d := json.NewDecoder(strings.NewReader(data))
 	value, err := readProfileValue(d)
 	if err != nil {
@@ -43,6 +43,13 @@ func parseProfileJSON(data string) (profileObject, error) {
 	}
 	if _, err = d.Token(); err != io.EOF {
 		return nil, fmt.Errorf("trailing profile JSON")
+	}
+	return value, nil
+}
+func parseProfileJSON(data string) (profileObject, error) {
+	value, err := parseOrderedJSON(data)
+	if err != nil {
+		return nil, err
 	}
 	object, ok := value.(profileObject)
 	if !ok {
@@ -144,9 +151,37 @@ func encodeProfileJSON(value any) (string, error) {
 		return "", err
 	}
 	encoded := strings.TrimSuffix(out.String(), "\n")
-	encoded = strings.ReplaceAll(encoded, `\u2028`, "\u2028")
-	encoded = strings.ReplaceAll(encoded, `\u2029`, "\u2029")
-	return encoded, nil
+	return literalJSONSeparators(encoded), nil
+}
+
+// Only unescape actual separators, preserving text containing a literal
+// backslash followed by "u2028" or "u2029" inside source documents.
+func literalJSONSeparators(encoded string) string {
+	var result strings.Builder
+	for i := 0; i < len(encoded); {
+		if encoded[i] != '\\' {
+			result.WriteByte(encoded[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(encoded) && encoded[i] == '\\' {
+			i++
+		}
+		count := i - start
+		if count%2 == 1 && (strings.HasPrefix(encoded[i:], "u2028") || strings.HasPrefix(encoded[i:], "u2029")) {
+			result.WriteString(encoded[start : i-1])
+			if encoded[i+4] == '8' {
+				result.WriteRune('\u2028')
+			} else {
+				result.WriteRune('\u2029')
+			}
+			i += 5
+		} else {
+			result.WriteString(encoded[start:i])
+		}
+	}
+	return result.String()
 }
 func supplementProfile(primary, fallback any) any {
 	if primary == nil || primary == "" {

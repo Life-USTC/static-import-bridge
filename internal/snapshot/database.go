@@ -51,6 +51,15 @@ func (d *Database) HasTable(ctx context.Context, table string) (bool, error) {
 	return count > 0, err
 }
 
+func (d *Database) RowCount(ctx context.Context, table string) (int64, error) {
+	if !identifier.MatchString(table) {
+		return 0, errors.New("invalid snapshot table")
+	}
+	var count int64
+	err := d.db.WithContext(ctx).Table(table).Count(&count).Error
+	return count, err
+}
+
 // Each streams one row at a time. No table-sized cache survives a phase.
 // Callbacks must not start another query on this single-connection database.
 func (d *Database) Each(ctx context.Context, table string, visit func(Row) error) error {
