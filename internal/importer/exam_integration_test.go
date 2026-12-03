@@ -105,6 +105,109 @@ func TestPostgresExamSnapshotAndRooms(t *testing.T) {
 		if group.SectionID != sectionIDs[101] {
 			t.Fatal("schedule group section relation")
 		}
+
+		buildings, err := UpsertBuildings(tx, infra.Buildings, campuses)
+		if err != nil {
+			return err
+		}
+		rooms, err := UpsertRooms(tx, infra.Rooms, buildings, types)
+		if err != nil {
+			return err
+		}
+		teacherPlan, err := LoadTeachers(t.Context(), source)
+		if err != nil {
+			return err
+		}
+		teachers, err := UpsertTeachers(tx, teacherPlan.Teachers, nil)
+		if err != nil {
+			return err
+		}
+		schedules, pairs, err := LoadSchedules(t.Context(), source, map[int64]bool{101: true})
+		if err != nil {
+			return err
+		}
+		if len(schedules) != 1 || len(pairs) != 1 {
+			t.Fatal("fixture schedules/teachers missing")
+		}
+		scope := []int64{sectionIDs[101]}
+		if err = WriteSchedules(tx, schedules, sectionIDs, groupIDs, rooms, teachers, scope); err != nil {
+			return err
+		}
+		var persistedSchedules []Schedule
+		if err = tx.Where(`"sectionId" = ?`, sectionIDs[101]).Find(&persistedSchedules).Error; err != nil {
+			return err
+		}
+		if len(persistedSchedules) != 1 {
+			t.Fatal("schedule not written")
+		}
+		scheduleID := persistedSchedules[0].ID
+		if err = WriteSchedules(tx, schedules, sectionIDs, groupIDs, rooms, teachers, scope); err != nil {
+			return err
+		}
+		var replayed []Schedule
+		if err = tx.Where(`"sectionId" = ?`, sectionIDs[101]).Find(&replayed).Error; err != nil {
+			return err
+		}
+		if len(replayed) != 1 || replayed[0].ID != scheduleID {
+			t.Fatal("schedule replay changed ID")
+		}
+		var participations []ScheduleTeacher
+		if err = tx.Where(`"A" = ?`, scheduleID).Find(&participations).Error; err != nil {
+			return err
+		}
+		if len(participations) != 1 || participations[0].TeacherID != teachers[301] {
+			t.Fatal("participant relation missing")
+		}
+
+		updatedPeriods := 2.5
+		schedules[0].Periods = updatedPeriods
+		schedules[0].SourcePeriods = &updatedPeriods
+		schedules[0].Teachers[0].Periods = &updatedPeriods
+		if err = WriteSchedules(tx, schedules, sectionIDs, groupIDs, rooms, teachers, scope); err != nil {
+			return err
+		}
+		var updatedSchedule Schedule
+		if err = tx.First(&updatedSchedule, "id = ?", scheduleID).Error; err != nil {
+			return err
+		}
+		if updatedSchedule.Periods != updatedPeriods {
+			t.Fatal("schedule update failed")
+		}
+		participations = nil
+		if err = tx.Where(`"A" = ?`, scheduleID).Find(&participations).Error; err != nil {
+			return err
+		}
+		if len(participations) != 1 || participations[0].Periods == nil || *participations[0].Periods != updatedPeriods {
+			t.Fatal("participation update failed")
+		}
+		abortSchedules := errors.New("rollback schedule removal")
+		if err = tx.Transaction(func(inner *gorm.DB) error {
+			if err := WriteSchedules(inner, nil, sectionIDs, groupIDs, rooms, teachers, scope); err != nil {
+				return err
+			}
+			return abortSchedules
+		}); !errors.Is(err, abortSchedules) {
+			return err
+		}
+		if err = tx.First(&updatedSchedule, "id = ?", scheduleID).Error; err != nil {
+			return err
+		}
+		if err = WriteSchedules(tx, nil, sectionIDs, groupIDs, rooms, teachers, scope); err != nil {
+			return err
+		}
+		var remaining int64
+		if err = tx.Model(&Schedule{}).Where(`"sectionId" = ?`, sectionIDs[101]).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining != 0 {
+			t.Fatal("empty timetable did not reconcile")
+		}
+		if err = tx.Model(&ScheduleTeacher{}).Where(`"A" = ?`, scheduleID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining != 0 {
+			t.Fatal("stale participants survived cascade")
+		}
 		examIDs, err = UpsertExams(tx, exams, sectionIDs, nil)
 		if err != nil {
 			return err
