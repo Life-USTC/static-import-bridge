@@ -26,7 +26,7 @@ func run(ctx context.Context) error {
 	}
 	mode := os.Args[1]
 	if mode == "update" {
-		return bridge.Update(bridge.DockerCLI(ctx), "previous-images.json")
+		return bridge.Update(bridge.DockerCLI(ctx))
 	}
 	if mode == "healthcheck" {
 		client := http.Client{Timeout: 3 * time.Second}
