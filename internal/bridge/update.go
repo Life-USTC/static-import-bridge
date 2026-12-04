@@ -3,7 +3,6 @@ package bridge
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -101,22 +100,8 @@ func PruneImages(docker Docker, keep map[string]bool) error {
 	}
 	return nil
 }
-func Update(docker Docker, statePath string) error {
-	before, err := containerImages(docker, "--filter", "label=com.docker.compose.project=static-import")
-	if err != nil {
-		return err
-	}
-	var previous []string
-	data, err := os.ReadFile(statePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		if err = json.Unmarshal(data, &previous); err != nil {
-			return err
-		}
-	}
-	if _, err = docker("compose", "-f", "compose.yml", "up", "--detach", "--pull", "always", "--quiet-pull", "--wait", "--wait-timeout", "120"); err != nil {
+func Update(docker Docker) error {
+	if _, err := docker("compose", "-f", "compose.yml", "up", "--detach", "--no-build", "--pull", "always", "--quiet-pull", "--wait", "--wait-timeout", "120"); err != nil {
 		return err
 	}
 	after, err := containerImages(docker, "--filter", "label=com.docker.compose.project=static-import")
@@ -125,27 +110,6 @@ func Update(docker Docker, statePath string) error {
 	}
 	if len(after) == 0 {
 		return fmt.Errorf("no bridge containers after update")
-	}
-	var replaced []string
-	for id := range before {
-		if !after[id] {
-			replaced = append(replaced, id)
-		}
-	}
-	if len(replaced) > 0 {
-		slices.Sort(replaced)
-		previous = replaced
-		data, _ = json.Marshal(previous)
-		temporary := statePath + ".tmp"
-		if err = os.WriteFile(temporary, append(data, '\n'), 0600); err != nil {
-			return err
-		}
-		if err = os.Rename(temporary, statePath); err != nil {
-			return err
-		}
-	}
-	for _, id := range previous {
-		after[id] = true
 	}
 	return PruneImages(docker, after)
 }
