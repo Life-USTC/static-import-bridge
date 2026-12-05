@@ -66,7 +66,8 @@ export async function upsertDepartments(
         (previous.code !== build.code ||
           previous.nameCn !== build.nameCn ||
           (build.nameEn !== undefined && previous.nameEn !== build.nameEn) ||
-          previous.isCollege !== build.isCollege)
+          (build.isCollege !== undefined &&
+            previous.isCollege !== build.isCollege))
       ) {
         await tx.department.update({
           where: { id: previous.id },

@@ -66,7 +66,7 @@ describe("Young static import identity and preservation", () => {
       ["2", "club", seen],
     ]);
     expect(events.updateMany).toHaveBeenCalledWith({
-      where: { youngId: { notIn: ["1", "2"] } },
+      where: { sourceMissing: false, youngId: { notIn: ["1", "2"] } },
       data: { sourceMissing: true },
     });
   });
@@ -103,7 +103,7 @@ describe("Young static import identity and preservation", () => {
   it("retains activity rows even when a complete snapshot is empty", async () => {
     await syncYoungEvents(tx, [], { complete: true });
     expect(events.updateMany).toHaveBeenCalledWith({
-      where: {},
+      where: { sourceMissing: false },
       data: { sourceMissing: true },
     });
   });
@@ -130,7 +130,7 @@ describe("Young snapshot freshness", () => {
     const fetched = new Date("2035-09-15T01:00:00Z");
     expect(await syncYoungSnapshot(tx, [], fetched)).toEqual(fetched);
     expect(events.updateMany).toHaveBeenCalledWith({
-      where: {},
+      where: { sourceMissing: false },
       data: { sourceMissing: true },
     });
   });
