@@ -73,6 +73,6 @@ export async function worker(
         reconcileAt = Date.now() + 300_000;
       }
     }
-    await Bun.sleep(5000);
+    await Bun.sleep(500);
   }
 }

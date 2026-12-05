@@ -1,3 +1,4 @@
+import { buildScheduleChanges, scheduleTable } from "./schedule-changes";
 import { profileTables } from "./catalog-profiles";
 /** Static snapshot import orchestration (transaction boundaries stay here). */
 import type { Prisma, PrismaClient } from "../generated/prisma-node/client";
@@ -10,7 +11,10 @@ import {
   findOfficialCourseConflicts,
   upsertOfficialProfiles,
 } from "./catalog-profiles";
-import { loadRelatedCatalog, replaceRelatedCatalog } from "./catalog-related";
+import {
+  syncRelatedCatalog,
+  type RelatedCatalogReuse,
+} from "./catalog-related";
 import { chunks, deleteMissingSnapshotRows } from "./database-writes";
 import {
   upsertCourses,
@@ -82,6 +86,17 @@ export type {
 export type AcademicReuse = {
   previous?: {
     academic?: string;
+    nonSchedule?: string;
+    schedule?: string;
+    snapshotPath: string;
+    related?: RelatedCatalogReuse;
+    young?: {
+      inputs: string[];
+      digest: string;
+      metadata: string;
+      count: number;
+      present: boolean;
+    };
     profiles?: string;
     scope: string;
     reference: ReturnType<typeof buildAcademicPlan>["reference"];
@@ -180,13 +195,35 @@ async function importSnapshot(
     previous?.scope === scope &&
     academic !== undefined &&
     academic === previous.academic;
+  let nonSchedule =
+    previous && !canReuse && sameProfiles && previous.scope === scope
+      ? snapshot.fingerprint(
+          previous.reference.inputs.filter((name) => name !== scheduleTable),
+        )
+      : previous?.nonSchedule;
+  const partial =
+    !canReuse &&
+    sameProfiles &&
+    previous?.scope === scope &&
+    nonSchedule !== undefined &&
+    nonSchedule === previous.nonSchedule
+      ? buildScheduleChanges(
+          snapshot,
+          completeness,
+          previous.snapshotPath,
+          previous.reference,
+          previous.schedule,
+        )
+      : undefined;
   let full = canReuse
     ? undefined
-    : buildAcademicPlan(
+    : (partial ??
+      buildAcademicPlan(
         snapshot,
         completeness,
         sameProfiles ? previous?.reference.summary : undefined,
-      );
+        Boolean(reuse),
+      ));
   if (
     full &&
     reuse &&
@@ -195,35 +232,65 @@ async function importSnapshot(
   ) {
     academic = snapshot.fingerprint(full.reference.inputs);
   }
-  const reference = full?.reference ?? previous!.reference;
-  const {
-    semesters,
-    departments,
-    departmentPlaceholders,
-    courses,
-    catalogLookups,
-    teacherTitles,
-    teacherLessonTypes,
-    examBatches,
-    teachers,
-    campuses,
-    roomTypes,
-    buildings,
-    rooms,
-    adminClasses,
-    groupDigests,
-    summary: { officialKeys, officialOnlyCourses },
-  } = reference;
+  const schedule = canReuse
+    ? previous?.schedule
+    : reuse
+      ? snapshot.fingerprint([scheduleTable])
+      : undefined;
+  let reference = full?.reference ?? previous!.reference;
+  if (reuse && full && !partial)
+    nonSchedule = snapshot.fingerprint(
+      reference.inputs.filter((name) => name !== scheduleTable),
+    );
   const examSemesterJwIds = new Set(completeness.examSemesterJwIds);
-  const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
-  const youngEvents = loadYoungEvents(snapshot);
+  let related: RelatedCatalogReuse | undefined;
+  const youngMetadata = JSON.stringify(
+    Object.entries(metadata)
+      .filter(([name]) => name.startsWith("young_"))
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const sameYoung =
+    previous?.young &&
+    previous.young.metadata === youngMetadata &&
+    snapshot.fingerprint(previous.young.inputs) === previous.young.digest;
+  let youngEvents = sameYoung ? undefined : loadYoungEvents(snapshot);
   const youngSyncedAt = youngSnapshotSyncedAt(snapshot);
-  const youngNames = youngSyncedAt ? loadYoungOrganizationNames(snapshot) : [];
+  let youngNames = sameYoung
+    ? undefined
+    : youngSyncedAt
+      ? loadYoungOrganizationNames(snapshot)
+      : [];
+  const youngCount = sameYoung
+    ? previous.young!.count
+    : (youngEvents?.length ?? 0);
+  const youngPresent = sameYoung
+    ? previous.young!.present
+    : youngEvents !== null;
+  const youngInputs = [
+    ...new Set([
+      "upstream_fetches",
+      ...[...snapshot.readTables].filter((name) => name.startsWith("young_")),
+    ]),
+  ];
+  const youngDigest = sameYoung
+    ? previous.young!.digest
+    : snapshot.fingerprint(youngInputs);
+  const young = sameYoung
+    ? previous.young
+    : youngDigest
+      ? {
+          inputs: youngInputs,
+          digest: youngDigest,
+          metadata: youngMetadata,
+          count: youngCount,
+          present: youngPresent,
+        }
+      : undefined;
   snapshot.clearCachedRows();
   Bun.gc(true);
-  const plannedRecordCounts = {
+  let plannedRecordCounts = {
     ...reference.counts,
-    youngEvents: youngEvents?.length ?? 0,
+    youngEvents: youngCount,
   };
   const catalogStats: Pick<
     ImportReport["reconciliation"],
@@ -261,7 +328,8 @@ async function importSnapshot(
       unchanged = true;
       return null;
     }
-    const changed = await changedImportGroups(tx, groupDigests);
+    let groupDigests = reference.groupDigests;
+    let changed = await changedImportGroups(tx, groupDigests);
     console.log(
       `Section reference data: ${changed.has(sectionReferenceGroup) ? "changed" : "unchanged"}`,
     );
@@ -269,11 +337,48 @@ async function importSnapshot(
     // this worker last applied this input. Rebuild under the transaction lock.
     if (
       (!full && changed.size) ||
-      (changed.has("official-profiles") && !full?.history.officialProfiles)
+      (changed.has("official-profiles") && !full?.history.officialProfiles) ||
+      [...(full?.reusedSemesters ?? [])].some((term) =>
+        changed.has(`semester:${term}`),
+      )
     ) {
-      full = buildAcademicPlan(snapshot, completeness);
+      full = buildAcademicPlan(
+        snapshot,
+        completeness,
+        undefined,
+        Boolean(reuse),
+      );
+      reference = full.reference;
+      groupDigests = reference.groupDigests;
+      changed = await changedImportGroups(tx, groupDigests);
+      academic = snapshot.fingerprint(reference.inputs);
+      nonSchedule = snapshot.fingerprint(
+        reference.inputs.filter((name) => name !== scheduleTable),
+      );
+      plannedRecordCounts = {
+        ...reference.counts,
+        youngEvents: youngCount,
+      };
     }
     if (!changed.size) full = undefined;
+    const {
+      semesters,
+      departments,
+      departmentPlaceholders,
+      courses,
+      catalogLookups,
+      teacherTitles,
+      teacherLessonTypes,
+      examBatches,
+      teachers,
+      campuses,
+      roomTypes,
+      buildings,
+      rooms,
+      adminClasses,
+      summary: { officialKeys, officialOnlyCourses },
+    } = reference;
+
     const plan = full?.history;
     const sections = (plan?.sections ?? []).filter((row) =>
       changed.has(`semester:${row.semesterCode}`),
@@ -416,34 +521,59 @@ async function importSnapshot(
     );
 
     const sectionDbIds = Array.from(sectionMap.values());
-    await step(
-      writeSectionTeachers,
-      tx,
-      sectionMap,
-      teacherMap,
-      sectionTeacherPairs,
-      sectionDbIds,
-    );
-    sectionTeacherPairs.length = 0;
-    await step(
-      writeTeacherAssignments,
-      tx,
-      teacherAssignments,
-      sectionMap,
-      teacherMap,
-      teacherLessonTypeMap,
-      teacherTitleMap,
-    );
-    teacherAssignments.length = 0;
-    await step(
-      writeAdminClassSections,
-      tx,
-      adminClassSectionPairs,
-      sectionMap,
-      adminClassMap,
-    );
-
-    adminClassSectionPairs.length = 0;
+    await step(async function syncSectionRelations() {
+      const teachersBySection = Map.groupBy(
+        sectionTeacherPairs,
+        (row) => row.sectionJwId,
+      );
+      const assignmentsBySection = Map.groupBy(
+        teacherAssignments,
+        (row) => row.sectionJwId,
+      );
+      const classesBySection = Map.groupBy(
+        adminClassSectionPairs,
+        (row) => row.sectionJwId,
+      );
+      sectionTeacherPairs.length = 0;
+      teacherAssignments.length = 0;
+      adminClassSectionPairs.length = 0;
+      let processed = 0;
+      for (const batch of chunks([...sectionMap], 512)) {
+        const scope = new Map(batch);
+        const take = <T>(bySection: Map<number, T[]>) =>
+          batch.flatMap(([id]) => {
+            const rows = bySection.get(id) ?? [];
+            bySection.delete(id);
+            return rows;
+          });
+        await writeSectionTeachers(
+          tx,
+          scope,
+          teacherMap,
+          take(teachersBySection),
+          [...scope.values()],
+        );
+        await writeTeacherAssignments(
+          tx,
+          take(assignmentsBySection),
+          scope,
+          teacherMap,
+          teacherLessonTypeMap,
+          teacherTitleMap,
+        );
+        await writeAdminClassSections(
+          tx,
+          take(classesBySection),
+          scope,
+          adminClassMap,
+        );
+        processed += batch.length;
+        if (processed >= 4096) {
+          Bun.gc(true);
+          processed = 0;
+        }
+      }
+    });
     Bun.gc(true);
 
     await step(async function syncSchedules() {
@@ -481,26 +611,34 @@ async function importSnapshot(
         exams.map((exam) => exam.jwId),
       );
     });
-    if (
-      relatedCatalog.rules ||
-      relatedCatalog.directory ||
-      relatedCatalog.programs
-    ) {
-      catalogStats.officialRelationships = await replaceRelatedCatalog(
-        tx,
-        relatedCatalog,
-      );
-    }
-    const importedYoungSyncedAt =
-      youngEvents == null
-        ? undefined
-        : await step(
-            syncYoungSnapshot,
-            tx,
-            youngEvents,
-            youngSyncedAt,
-            youngNames,
-          );
+    scheduleGroups.length = 0;
+    exams.length = 0;
+    sectionMap.clear();
+    scheduleGroupMap.clear();
+    examMap.clear();
+    if (sectionDbIds.length) Bun.gc(true);
+    const catalog = await syncRelatedCatalog(
+      tx,
+      snapshot,
+      metadata,
+      previous?.related,
+    );
+    related = catalog.cache;
+    catalogStats.officialRelationships = catalog.stats;
+    if (!catalog.cache || catalog.cache !== previous?.related) Bun.gc(true);
+    const importedYoungSyncedAt = !youngPresent
+      ? undefined
+      : await step(
+          syncYoungSnapshot,
+          tx,
+          () => {
+            const events = (youngEvents ??= loadYoungEvents(snapshot));
+            if (!events) throw new Error("Expected complete Young snapshot");
+            return events;
+          },
+          youngSyncedAt,
+          () => (youngNames ??= loadYoungOrganizationNames(snapshot)),
+        );
     const databaseRecordCounts = await step(countStats, tx);
     sectionPresenceStats = await step(reconcileSectionPresence, tx, {
       observedAt,
@@ -570,6 +708,11 @@ async function importSnapshot(
   if (reuse && !unchanged && !config.dryRun) {
     reuse.previous = {
       academic,
+      nonSchedule,
+      schedule,
+      snapshotPath: config.snapshotPath,
+      related,
+      young,
       profiles,
       scope,
       reference,

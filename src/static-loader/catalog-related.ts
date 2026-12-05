@@ -209,7 +209,7 @@ async function replaceSource(
     (await tx.officialCatalogState.findUnique({ where: { source } }))
       ?.digest === digest
   )
-    return;
+    return digest;
 
   await tx.officialCatalogRecord.deleteMany({ where: { source } });
   for (const data of chunks(ordered, 25))
@@ -219,15 +219,22 @@ async function replaceSource(
     create: { source, digest },
     update: { digest },
   });
+  return digest;
 }
 
 export async function replaceRelatedCatalog(
   tx: Prisma.TransactionClient,
   { rules, directory, programs }: ReturnType<typeof loadRelatedCatalog>,
+  digests?: Map<string, string>,
 ) {
-  await replaceSource(tx, "substitution", rules);
-  await replaceSource(tx, "directory", directory?.records);
-  await replaceSource(tx, "program", programs);
+  for (const [source, records] of [
+    ["substitution", rules],
+    ["directory", directory?.records],
+    ["program", programs],
+  ] as const) {
+    const digest = await replaceSource(tx, source, records);
+    if (digest) digests?.set(source, digest);
+  }
   return {
     substitutions: rules?.length,
     groupSources: directory?.records.length,
@@ -236,5 +243,58 @@ export async function replaceRelatedCatalog(
     studyPlans: programs?.filter(({ key }) => key.startsWith("plan/")).length,
     publicModules: programs?.filter(({ key }) => key.startsWith("module/"))
       .length,
+  };
+}
+
+const relatedTables = [
+  RULES,
+  ...["entries", "endpoints", "members"].map((suffix) => DIRECTORY + suffix),
+  PATHS,
+  TREE,
+  PLANS,
+  MODULES,
+  MEMBERSHIPS,
+];
+export type RelatedCatalogReuse = {
+  inputDigest: string;
+  metadata: string;
+  digests: Map<string, string>;
+  stats: Awaited<ReturnType<typeof replaceRelatedCatalog>> | undefined;
+};
+
+export async function syncRelatedCatalog(
+  tx: Prisma.TransactionClient,
+  snapshot: Snapshot,
+  metadata: Readonly<Record<string, string>>,
+  previous?: RelatedCatalogReuse,
+) {
+  const inputDigest = snapshot.fingerprint(relatedTables);
+  const metadataKey = JSON.stringify(
+    relatedTables.map((table) => metadata[`${table}_count`]),
+  );
+  if (
+    inputDigest &&
+    inputDigest === previous?.inputDigest &&
+    metadataKey === previous.metadata
+  ) {
+    const states = await tx.officialCatalogState.findMany({
+      where: { source: { in: [...previous.digests.keys()] } },
+      select: { source: true, digest: true },
+    });
+    if (
+      states.length === previous.digests.size &&
+      states.every((row) => previous.digests.get(row.source) === row.digest)
+    )
+      return { stats: previous.stats, cache: previous };
+  }
+  const mapped = loadRelatedCatalog(snapshot, metadata);
+  const digests = new Map<string, string>();
+  const stats = await replaceRelatedCatalog(tx, mapped, digests);
+  const availableStats = digests.size ? stats : undefined;
+  return {
+    stats: availableStats,
+    cache: inputDigest
+      ? { inputDigest, metadata: metadataKey, digests, stats: availableStats }
+      : undefined,
   };
 }

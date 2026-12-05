@@ -1,3 +1,4 @@
+import { SemesterHistory } from "./semester-history";
 import {
   loadCatalogLookups,
   loadCourses,
@@ -47,6 +48,7 @@ export function buildAcademicPlan(
   snapshot: Snapshot,
   completeness: SnapshotCompleteness,
   previousProfiles?: ProfileSummary,
+  retainHistory = false,
 ) {
   snapshot.readTables.clear();
   const allSectionJwIds = new Set<number>();
@@ -76,8 +78,10 @@ export function buildAcademicPlan(
 
   const { teacherTitles, teacherLessonTypes, examBatches } =
     loadScheduleLookups(snapshot);
+  Bun.gc(true);
 
   const { teachers, catalogTeacherJwIdBySectionName } = loadTeachers(snapshot);
+  Bun.gc(true);
 
   const sections = loadSections(
     snapshot,
@@ -91,16 +95,8 @@ export function buildAcademicPlan(
     completeness.sectionJwIds,
     sections.map((section) => section.jwId),
   );
-  snapshot.clearCachedRows([
-    "catalog_teach_lesson_list_for_teach",
-    "catalog_teach_lesson_list_for_teach_course",
-    "catalog_teach_lesson_list_for_teach_openDepartment",
-    "catalog_teach_lesson_list_for_teach_examMode",
-    "catalog_teach_lesson_list_for_teach_teachLang",
-    "catalog_teach_lesson_list_for_teach_dateTimePlacePersonText",
-    "catalog_teach_lesson_list_for_teach_adminClasses",
-    "catalog_teach_lesson_list_for_teach_teacherAssignmentList",
-  ]);
+  snapshot.clearCachedRows();
+  Bun.gc(true);
   const departmentPlaceholders = collectCodeOnlyDepartmentPlaceholders(
     departments,
     sections,
@@ -264,7 +260,17 @@ export function buildAcademicPlan(
   };
   // The next generation needs reference rows to reconcile database IDs.
   // Leave profile payloads and all semester-sized collections in this job.
+  const countsBySemester = new Map<number, number>();
+  for (const section of sections) {
+    countsBySemester.set(
+      section.semesterCode,
+      (countsBySemester.get(section.semesterCode) ?? 0) +
+        schedules.sectionCount(section.jwId),
+    );
+  }
   const reference = {
+    history: retainHistory ? new SemesterHistory(plan) : undefined,
+    scheduleCounts: countsBySemester,
     inputs: [...snapshot.readTables].filter(
       (name) => !profileTables.includes(name),
     ),
@@ -289,5 +295,6 @@ export function buildAcademicPlan(
   return {
     reference,
     history: { ...plan, schedules, officialProfiles },
+    reusedSemesters: undefined as ReadonlySet<number> | undefined,
   };
 }

@@ -67,7 +67,7 @@ export async function writeSectionTeachers(
       data: { retiredAt: now },
     });
   }
-  for (const data of chunks([...desired.values()], 1000)) {
+  for (const data of chunks([...desired.values()], 128)) {
     await tx.sectionTeacher.createMany({ data, skipDuplicates: true });
   }
 }
@@ -173,7 +173,7 @@ export async function writeTeacherAssignments(
   for (const ids of chunks(removed, 1000)) {
     await tx.teacherAssignment.deleteMany({ where: { id: { in: ids } } });
   }
-  for (const data of chunks([...desired.values()], 1000)) {
+  for (const data of chunks([...desired.values()], 128)) {
     await tx.teacherAssignment.createMany({ data });
   }
 }

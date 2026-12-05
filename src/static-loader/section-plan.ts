@@ -39,6 +39,8 @@ export function loadSections(
   );
   const suggestWeeks = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_suggestScheduleWeeks",
+    "parent_store_id",
+    ["value"],
   );
   const jsonParams = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_scheduleJsonParams",
@@ -122,23 +124,55 @@ function loadScheduleAssignments(
   teacherAssignments: TeacherAssignmentBuild[],
   adminClassSectionPairs: AdminClassSectionPair[],
 ) {
-  const scheduleLessons = snapshot.queryAll(
-    "jw_ws_schedule_table_datum_result_lessonList",
+  const scheduleLessons = [
+    ...snapshot.iterateAll("jw_ws_schedule_table_datum_result_lessonList", [
+      "id",
+      "store_id",
+    ]),
+  ].filter((row) => importedSectionJwIds.has(asInt(row.id) ?? -1));
+  const parents = new Set(
+    scheduleLessons.flatMap((row) => {
+      const id = asInt(row.store_id);
+      return id == null ? [] : [id];
+    }),
   );
   const assignments = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList",
+    "parent_store_id",
+    undefined,
+    parents,
+  );
+  const assignmentIds = new Set(
+    [...assignments.values()].flatMap((rows) =>
+      rows.flatMap((row) => {
+        const id = asInt(row.store_id);
+        return id == null ? [] : [id];
+      }),
+    ),
   );
   const lessonTypes = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_teacherLessonType",
+    "parent_store_id",
+    undefined,
+    assignmentIds,
   );
   const titles = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_title",
+    "parent_store_id",
+    undefined,
+    assignmentIds,
   );
   const weekIndices = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_weekIndices",
+    "parent_store_id",
+    ["value"],
+    assignmentIds,
   );
   const adminClasses = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
+    "parent_store_id",
+    undefined,
+    parents,
   );
 
   const teacherJwIdBySectionPerson = new Map<string, number>();
@@ -242,7 +276,7 @@ export function loadScheduleData(
   };
   const schedules = new SchedulePlan();
   let currentLesson: number | undefined;
-  for (const row of snapshot.iterateSchedulesByLesson()) {
+  for (const row of snapshot.iterateSchedulesByLesson(importedSectionJwIds)) {
     const sectionJwId = asInt(row.lessonId);
     if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
     if (sectionJwId !== currentLesson) {
