@@ -41,8 +41,12 @@ for unit in static-import.service static-import-update.service static-import-upd
   install -m 644 "$stage/$unit" "/etc/systemd/system/$unit"
 done
 if [ -n "${STATIC_IMPORT_IMAGE:-}" ]; then
-  printf 'STATIC_IMPORT_IMAGE=%s\n' "$image" > "$stage/image.env"
-  install -m 600 "$stage/image.env" "$pin"
+  if [ -f "$pin" ]; then
+    sed '/^STATIC_IMPORT_IMAGE=/d' "$pin" > "$stage/image.env"
+  fi
+  printf 'STATIC_IMPORT_IMAGE=%s\n' "$image" >> "$stage/image.env"
+  chmod 600 "$stage/image.env"
+  mv "$stage/image.env" "$pin"
 fi
 systemctl daemon-reload
 systemctl enable static-import.service static-import-update.timer
