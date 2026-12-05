@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { asInt, type SnapshotRow } from "./snapshot-values";
 
@@ -16,7 +18,7 @@ export class Snapshot {
   private readonly rowsByTable = new Map<string, SnapshotRow[]>();
   private readonly rowsByParent = new Map<string, Map<number, SnapshotRow[]>>();
 
-  constructor(path: string) {
+  constructor(private readonly path: string) {
     this.db = new Database(path, { readonly: true });
     this.db.run("PRAGMA temp_store = FILE");
   }
@@ -41,60 +43,74 @@ export class Snapshot {
     }
   }
 
-  sameTables(previousPath: string, names: readonly string[]): boolean {
-    let attached = false;
+  /** Hash the authenticated snapshot's table pages in physical order. A repack
+   * can cause an extra import. Equality requires matching schema, page numbers
+   * and every byte, including overflow pages containing large documents. */
+  fingerprint(names: readonly string[]): string | undefined {
+    const file = openSync(this.path, "r");
     try {
-      this.db.query("ATTACH DATABASE ? AS previous").run(previousPath);
-      attached = true;
-      for (const name of names) {
-        assertIdentifier(name, "table");
-        const definition = (db: "main" | "previous") =>
-          this.db
-            .query(`SELECT type, sql FROM ${db}.sqlite_schema WHERE name=?`)
-            .get(name) as { type: string; sql: string } | null;
-        const schema = definition("main");
-        if (JSON.stringify(schema) !== JSON.stringify(definition("previous")))
-          return false;
-        if (!schema) continue; // Optional source absent in both generations.
-        if (
-          schema.type !== "table" ||
-          /COLLATE|WITHOUT ROWID|VIRTUAL TABLE|\b_rowid_\b/i.test(schema.sql)
-        )
-          return false;
-        const now = `main."${name}"`,
-          old = `previous."${name}"`;
-        if (
-          this.db
-            .query(
-              `SELECT 1 WHERE (SELECT count(*) FROM ${now}) <> (SELECT count(*) FROM ${old})`,
-            )
-            .get()
-        )
-          return false;
-        const columns = this.db
-          .query("SELECT name FROM pragma_table_info(?)")
-          .all(name) as { name: string }[];
-        const tuple = (alias: string) =>
-          columns
-            .map(({ name }) => alias + '."' + name.replaceAll('"', '""') + '"')
-            .join(", ");
-        // Equal counts, unique rowids, and null-safe equality of every column
-        // rule out additions, deletions and edits without materializing JS rows.
-        if (
-          this.db
-            .query(
-              `SELECT 1 FROM ${now} n LEFT JOIN ${old} o ON o._rowid_=n._rowid_
-            WHERE o._rowid_ IS NULL OR (${tuple("n")}) IS NOT (${tuple("o")}) LIMIT 1`,
-            )
-            .get()
-        )
-          return false;
+      const hash = createHash("sha256");
+      const schema = this.db.query(
+        "SELECT type, rootpage, sql FROM sqlite_schema WHERE name=?",
+      );
+      const tables = [...new Set(names)].sort();
+      for (const name of tables) {
+        const row = schema.get(name) as {
+          type: string;
+          rootpage: number;
+          sql: string;
+        } | null;
+        if (row && (row.type !== "table" || !row.rootpage)) return;
+        hash.update(JSON.stringify([name, row]));
       }
-      return true;
+      const { page_size: pageSize } = this.db
+        .query("PRAGMA page_size")
+        .get() as { page_size: number };
+      hash.update(
+        JSON.stringify([pageSize, this.db.query("PRAGMA encoding").get()]),
+      );
+      const pages = this.db.query(
+        `SELECT pageno FROM main.dbstat('main') WHERE name IN (${tables.map(() => "?").join(",")}) ORDER BY pageno`,
+      );
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      let loadedAt = -1,
+        loaded = 0,
+        first = 0,
+        last = 0;
+      const flush = () => {
+        if (!first) return;
+        hash.update(JSON.stringify([first, last]));
+        let offset = (first - 1) * pageSize;
+        const end = last * pageSize;
+        while (offset < end) {
+          if (offset < loadedAt || offset >= loadedAt + loaded) {
+            loadedAt = offset;
+            loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
+            if (!loaded) throw new Error("Incomplete SQLite page");
+          }
+          const size = Math.min(end - offset, loadedAt + loaded - offset);
+          hash.update(
+            buffer.subarray(offset - loadedAt, offset - loadedAt + size),
+          );
+          offset += size;
+        }
+      };
+      for (const { pageno } of pages.iterate(...tables) as Iterable<{
+        pageno: number;
+      }>) {
+        if (pageno !== last + 1 || !first) {
+          flush();
+          first = pageno;
+        }
+        last = pageno;
+      }
+      flush();
+      return hash.digest("hex");
     } catch {
-      return false;
+      // An unsupported SQLite build or layout takes the normal mapping path.
+      return undefined;
     } finally {
-      if (attached) this.db.run("DETACH DATABASE previous");
+      closeSync(file);
     }
   }
 

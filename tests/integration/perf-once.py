@@ -42,6 +42,9 @@ with TemporaryDirectory() as tmp:
    ("const { scheduleGroups, schedules","schedules"),
    ("const examSemesterJwIds = new Set","exams"),
    ("const officialProfiles = loadCatalogProfiles","profiles"),
+   ("officialProfiles = loadCatalogProfiles","profiles"),
+   ("const onlyCourses = officialCourseBuilds","profile_digest"),
+   ("academic = snapshot.fingerprint(full.reference.inputs)","input_digest"),
    ("const groupDigests = semesterImportDigests","semester_digest"),
    ('groupDigests.set(\n    "official-profiles"',"profile_digest"),
    ("const relatedCatalog = loadRelatedCatalog","related"),
@@ -54,6 +57,7 @@ with TemporaryDirectory() as tmp:
    if not file.exists(): continue
    src=file.read_text()
    for token,label in markers:
+    if token=="officialProfiles = loadCatalogProfiles" and "const officialProfiles = loadCatalogProfiles" in src: continue
     if f=="import.ts" and token.startswith("const examSemester") and (loader/"academic-plan.ts").exists():continue
     src=src.replace("  "+token, "  benchMark('"+label+"');\n  "+token,1)
    file.write_text('import {appendFileSync as benchWrite} from "node:fs";\nfunction benchMark(name: string) {benchWrite("/data/bench-phase", Date.now()+" "+name+"\\n");}\n'+src)

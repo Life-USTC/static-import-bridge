@@ -56,8 +56,14 @@ export async function upsertOfficialProfiles(
     sectionIdentityConflicts: profiles.sectionIdentityConflicts,
     sectionMissing: 0,
   };
+  let processed = 0;
   const courses = profiles.courses.filter(({ jwId }) => !conflicts.has(jwId));
   for (const batch of chunks(courses, 250)) {
+    if (processed >= 2000) {
+      Bun.gc(true);
+      processed = 0;
+    }
+    processed += batch.length;
     const values = batch.map(
       ({ jwId, payloadJson }) =>
         Prisma.sql`(${jwId}::int, ${payloadJson}::jsonb)`,
@@ -76,6 +82,11 @@ export async function upsertOfficialProfiles(
   }
   // Class codes can be reused; attach profiles by school ID and verify their parents.
   for (const batch of chunks(profiles.sections, 250)) {
+    if (processed >= 2000) {
+      Bun.gc(true);
+      processed = 0;
+    }
+    processed += batch.length;
     const values = batch.map(
       ({ jwId, courseJwId, semesterJwId, payloadJson }) =>
         Prisma.sql`(${jwId}::int, ${courseJwId}::int, ${semesterJwId}::int, ${payloadJson}::jsonb)`,

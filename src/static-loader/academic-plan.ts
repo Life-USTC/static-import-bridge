@@ -5,7 +5,12 @@ import {
   loadScheduleLookups,
   loadSemesters,
 } from "./catalog-plan";
-import { loadCatalogProfiles, officialCourseBuilds } from "./catalog-profiles";
+import {
+  loadCatalogProfiles,
+  officialCourseBuilds,
+  type CatalogProfiles,
+  profileTables,
+} from "./catalog-profiles";
 import { collectCodeOnlyDepartmentPlaceholders } from "./department-placeholder";
 import {
   importGroupDigest,
@@ -14,6 +19,7 @@ import {
 } from "./import-groups";
 import { loadScheduleInfrastructure } from "./infrastructure-plan";
 import type {
+  CourseBuild,
   AdminClassSectionPair,
   SectionTeacherPair,
   TeacherAssignmentBuild,
@@ -29,9 +35,18 @@ import {
 export const sectionReferenceGroup = "section-reference-data";
 export const sectionCoreGroup = "section-page-core";
 
+type ProfileSummary = {
+  context: string;
+  officialDigest: string;
+  referenceDigest: string;
+  officialKeys: { jwId: number; code: string }[];
+  officialOnlyCourses: CourseBuild[];
+};
+
 export function buildAcademicPlan(
   snapshot: Snapshot,
   completeness: SnapshotCompleteness,
+  previousProfiles?: ProfileSummary,
 ) {
   snapshot.readTables.clear();
   const allSectionJwIds = new Set<number>();
@@ -140,61 +155,103 @@ export function buildAcademicPlan(
     ],
   );
   Bun.gc(true);
-  const officialProfiles = loadCatalogProfiles(snapshot);
-  Bun.gc(true);
-  const officialProfileCount =
-    officialProfiles.courses.length +
-    officialProfiles.sections.length +
-    officialProfiles.courseIdentityConflicts +
-    officialProfiles.sectionIdentityConflicts;
-  const officialOnlyCourses = officialCourseBuilds(courses, officialProfiles);
-  groupDigests.set(
-    "official-profiles",
-    importGroupDigest([
-      profilesInJsonOrder(officialProfiles.courses),
-      profilesInJsonOrder(officialProfiles.sections),
-      courses.map(({ jwId, code }) => [jwId, code]),
-      sections.map(({ jwId, code, courseJwId, semesterCode }) => [
+  const referenceRows = [
+    semesters,
+    departments,
+    departmentPlaceholders,
+    courses,
+    teachers,
+    ...Object.values(catalogLookups),
+    teacherTitles,
+    teacherLessonTypes,
+    examBatches,
+    campuses,
+    roomTypes,
+    buildings,
+    rooms,
+    adminClasses,
+  ];
+  const sectionKeys = sections.map(
+    ({ jwId, code, courseJwId, semesterCode }) => [
+      jwId,
+      code,
+      courseJwId,
+      semesterCode,
+    ],
+  );
+  const context = importGroupDigest([...referenceRows, sectionKeys]);
+  let officialProfiles: CatalogProfiles | undefined;
+  let summary: ProfileSummary;
+  if (previousProfiles?.context === context) {
+    summary = previousProfiles;
+  } else {
+    officialProfiles = loadCatalogProfiles(snapshot);
+    Bun.gc(true);
+    const onlyCourses = officialCourseBuilds(courses, officialProfiles);
+    summary = {
+      context,
+      officialDigest: importGroupDigest([
+        profilesInJsonOrder(officialProfiles.courses),
+        profilesInJsonOrder(officialProfiles.sections),
+        courses.map(({ jwId, code }) => [jwId, code]),
+        sectionKeys,
+        [
+          officialProfiles.courseIdentityConflicts,
+          officialProfiles.sectionIdentityConflicts,
+        ],
+      ]),
+      // Preserve the deployed group digest's collection order.
+      referenceDigest: importGroupDigest([
+        semesters,
+        departments,
+        departmentPlaceholders,
+        courses,
+        onlyCourses,
+        teachers,
+        ...Object.values(catalogLookups),
+        teacherTitles,
+        teacherLessonTypes,
+        examBatches,
+        campuses,
+        roomTypes,
+        buildings,
+        rooms,
+        adminClasses,
+      ]),
+      officialKeys: officialProfiles.courses.map(({ jwId, code }) => ({
         jwId,
         code,
-        courseJwId,
-        semesterCode,
-      ]),
-      [
-        officialProfiles.courseIdentityConflicts,
-        officialProfiles.sectionIdentityConflicts,
-      ],
-    ]),
-  );
-  // Section pages join these shared records across semesters. Track their
-  // mapped content independently of Young and Blackboard snapshot updates.
-  groupDigests.set(
-    sectionReferenceGroup,
-    importGroupDigest([
-      semesters,
-      departments,
-      departmentPlaceholders,
-      courses,
-      officialOnlyCourses,
-      teachers,
-      ...Object.values(catalogLookups),
-      teacherTitles,
-      teacherLessonTypes,
-      examBatches,
-      campuses,
-      roomTypes,
-      buildings,
-      rooms,
-      adminClasses,
-    ]),
-  );
+      })),
+      officialOnlyCourses: onlyCourses.map(
+        ({
+          jwId,
+          code,
+          nameCn,
+          nameEn,
+          categoryName,
+          classifyName,
+          typeName,
+        }) => ({
+          jwId,
+          code,
+          nameCn,
+          nameEn,
+          categoryName,
+          classifyName,
+          typeName,
+        }),
+      ),
+    };
+  }
+  groupDigests.set("official-profiles", summary.officialDigest);
+  groupDigests.set(sectionReferenceGroup, summary.referenceDigest);
   // Related-section previews can include classes from any semester. Include the
   // group names so removing a semester also changes the section revision.
   groupDigests.set(sectionCoreGroup, importGroupDigest([[...groupDigests]]));
   const counts = {
     semesters: semesters.length,
     departments: departments.length + departmentPlaceholders.length,
-    courses: courses.length + officialOnlyCourses.length,
+    courses: courses.length + summary.officialOnlyCourses.length,
     sections: sections.length,
     teachers: teachers.length,
     scheduleGroups: scheduleGroups.length,
@@ -208,7 +265,10 @@ export function buildAcademicPlan(
   // The next generation needs reference rows to reconcile database IDs.
   // Leave profile payloads and all semester-sized collections in this job.
   const reference = {
-    inputs: [...snapshot.readTables],
+    inputs: [...snapshot.readTables].filter(
+      (name) => !profileTables.includes(name),
+    ),
+    summary,
     semesters,
     departments,
     departmentPlaceholders,
@@ -225,32 +285,9 @@ export function buildAcademicPlan(
     adminClasses,
     groupDigests,
     counts,
-    officialKeys: officialProfiles.courses.map(({ jwId, code }) => ({
-      jwId,
-      code,
-    })),
-    officialOnlyCourses: officialOnlyCourses.map(
-      ({
-        jwId,
-        code,
-        nameCn,
-        nameEn,
-        categoryName,
-        classifyName,
-        typeName,
-      }) => ({
-        jwId,
-        code,
-        nameCn,
-        nameEn,
-        categoryName,
-        classifyName,
-        typeName,
-      }),
-    ),
   };
   return {
     reference,
-    history: { ...plan, schedules, officialProfiles, officialProfileCount },
+    history: { ...plan, schedules, officialProfiles },
   };
 }

@@ -207,15 +207,7 @@ export async function runManifestImport(input: {
   const { runImport } = await import("./import");
   let reuse = academicReuse.get(input.prisma);
   if (!reuse && !input.dryRun) {
-    reuse = {
-      async matches(path, sha256) {
-        try {
-          return (await sha256File(path)) === sha256;
-        } catch {
-          return false;
-        } // A pruned cache is a normal cold start.
-      },
-    };
+    reuse = {};
     academicReuse.set(input.prisma, reuse);
   }
   return runImport(

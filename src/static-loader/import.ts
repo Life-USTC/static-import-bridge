@@ -1,3 +1,4 @@
+import { profileTables } from "./catalog-profiles";
 /** Static snapshot import orchestration (transaction boundaries stay here). */
 import type { Prisma, PrismaClient } from "../generated/prisma-node/client";
 import {
@@ -79,12 +80,11 @@ export type {
 
 export type AcademicReuse = {
   previous?: {
-    path: string;
-    sha256: string;
+    academic?: string;
+    profiles?: string;
     scope: string;
     reference: ReturnType<typeof buildAcademicPlan>["reference"];
   };
-  matches(path: string, sha256: string): Promise<boolean>;
 };
 
 export async function runImport(
@@ -168,11 +168,32 @@ async function importSnapshot(
     completeness.examSemesterJwIds,
   ]);
   const previous = reuse?.previous;
+  const profiles = reuse ? snapshot.fingerprint(profileTables) : undefined;
+  let academic = previous
+    ? snapshot.fingerprint(previous.reference.inputs)
+    : undefined;
+  const sameProfiles =
+    profiles !== undefined && profiles === previous?.profiles;
   const canReuse =
+    sameProfiles &&
     previous?.scope === scope &&
-    (await reuse!.matches(previous.path, previous.sha256)) &&
-    snapshot.sameTables(previous.path, previous.reference.inputs);
-  let full = canReuse ? undefined : buildAcademicPlan(snapshot, completeness);
+    academic !== undefined &&
+    academic === previous.academic;
+  let full = canReuse
+    ? undefined
+    : buildAcademicPlan(
+        snapshot,
+        completeness,
+        sameProfiles ? previous?.reference.summary : undefined,
+      );
+  if (
+    full &&
+    reuse &&
+    (!previous ||
+      full.reference.inputs.join() !== previous.reference.inputs.join())
+  ) {
+    academic = snapshot.fingerprint(full.reference.inputs);
+  }
   const reference = full?.reference ?? previous!.reference;
   const {
     semesters,
@@ -190,8 +211,7 @@ async function importSnapshot(
     rooms,
     adminClasses,
     groupDigests,
-    officialKeys,
-    officialOnlyCourses,
+    summary: { officialKeys, officialOnlyCourses },
   } = reference;
   const examSemesterJwIds = new Set(completeness.examSemesterJwIds);
   const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
@@ -245,7 +265,12 @@ async function importSnapshot(
     );
     // Another worker or an older importer may have changed PostgreSQL since
     // this worker last applied this input. Rebuild under the transaction lock.
-    if (!full && changed.size) full = buildAcademicPlan(snapshot, completeness);
+    if (
+      (!full && changed.size) ||
+      (changed.has("official-profiles") && !full?.history.officialProfiles)
+    ) {
+      full = buildAcademicPlan(snapshot, completeness);
+    }
     if (!changed.size) full = undefined;
     const plan = full?.history;
     const sections = (plan?.sections ?? []).filter((row) =>
@@ -334,8 +359,11 @@ async function importSnapshot(
       roomTypeMap,
     );
     if (
-      plan &&
-      plan.officialProfileCount > 0 &&
+      plan?.officialProfiles &&
+      (plan.officialProfiles.courses.length ||
+        plan.officialProfiles.sections.length ||
+        plan.officialProfiles.courseIdentityConflicts ||
+        plan.officialProfiles.sectionIdentityConflicts) &&
       changed.has("official-profiles")
     ) {
       const profileStats = await step(
@@ -346,7 +374,7 @@ async function importSnapshot(
       );
       catalogStats.officialProfiles = profileStats;
     }
-    if (plan) {
+    if (plan?.officialProfiles) {
       plan.officialProfiles.courses.length = 0;
       plan.officialProfiles.sections.length = 0;
     }
@@ -503,8 +531,8 @@ async function importSnapshot(
 
   if (reuse && !unchanged && !config.dryRun) {
     reuse.previous = {
-      path: config.snapshotPath,
-      sha256: config.snapshotSha256,
+      academic,
+      profiles,
       scope,
       reference,
     };

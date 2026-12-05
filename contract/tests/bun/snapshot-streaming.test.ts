@@ -3,7 +3,7 @@ import { test } from "bun:test";
 
 import { Database } from "bun:sqlite";
 import { deepStrictEqual } from "node:assert";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Snapshot } from "../../src/static-loader/snapshot";
@@ -65,7 +65,14 @@ test("reuses unchanged input tables and detects edits with the same row count", 
     const compare = () => {
       const next = new Snapshot(nextPath);
       try {
-        return next.sameTables(oldPath, ["lessons", "optional"]);
+        const old = new Snapshot(oldPath);
+        try {
+          const inputs = ["lessons", "optional"];
+          const digest = next.fingerprint(inputs);
+          return digest !== undefined && old.fingerprint(inputs) === digest;
+        } finally {
+          old.close();
+        }
       } finally {
         next.close();
       }
@@ -86,6 +93,12 @@ test("reuses unchanged input tables and detects edits with the same row count", 
     edit("UPDATE lessons SET id=3 WHERE id=2");
     deepStrictEqual(compare(), false);
     edit("UPDATE lessons SET id=2 WHERE id=3");
+    edit("UPDATE lessons SET name=zeroblob(20000) WHERE id=1");
+    copyFileSync(nextPath, oldPath);
+    deepStrictEqual(compare(), true);
+    edit("UPDATE lessons SET name=CAST(zeroblob(19999) || 'a' AS BLOB) WHERE id=1");
+    deepStrictEqual(compare(), false);
+    copyFileSync(oldPath, nextPath);
     edit("CREATE TABLE optional (id INTEGER PRIMARY KEY)");
     deepStrictEqual(compare(), false);
   } finally {

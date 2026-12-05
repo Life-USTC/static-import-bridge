@@ -8,8 +8,9 @@ export {
   upsertOfficialProfiles,
 } from "./catalog-profile-writes";
 
-const COURSE_TABLE = "catalog_teach_course_infos";
-const SECTION_TABLE = "catalog_teach_lesson_infos";
+const courseTables = ["catalog_teach_course_infos", "jw_catalog_course_infos"];
+const sectionTables = ["catalog_teach_lesson_infos", "jw_catalog_lesson_infos"];
+export const profileTables = [...courseTables, ...sectionTables];
 type ProfileSnapshot = Pick<Snapshot, "hasTable" | "iterateAll">;
 
 type Profile = {
@@ -199,13 +200,13 @@ export function loadCatalogProfiles(
 ): CatalogProfiles {
   const courses = readProfiles(
     snapshot,
-    [COURSE_TABLE, "jw_catalog_course_infos"],
+    courseTables,
     officialCourse,
     (profile) => profile.code,
   );
   const sections = readProfiles(
     snapshot,
-    [SECTION_TABLE, "jw_catalog_lesson_infos"],
+    sectionTables,
     officialSection,
     (profile) => `${profile.semesterJwId}:${profile.jwId}`,
   );
