@@ -169,6 +169,7 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "TeacherTitle",
           "YoungEvent",
           "YoungEventOrganizationSource",
+          "YoungOrganization",
           "YoungOrganizer",
           "_ScheduleTeachers",
           "_SectionAdminClasses",
@@ -195,6 +196,9 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "OfficialCatalogRecord:SELECT",
           "OfficialCatalogRecord:INSERT",
           "OfficialCatalogRecord:DELETE",
+          "YoungEventOrganizationMember:SELECT",
+          "YoungEventOrganizationMember:INSERT",
+          "YoungEventOrganizationMember:DELETE",
         );
         expect(grants.map((row) => row.name)).toEqual(expectedGrants.sort());
         await importer.$queryRaw`SELECT "jwId" FROM "CourseAlias" LIMIT 1`;
@@ -243,6 +247,7 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "Section",
           "Teacher",
           "YoungEvent",
+          "YoungOrganization",
           "YoungOrganizer",
           "StaticImportState",
           "OfficialCatalogState",
