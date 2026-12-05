@@ -86,6 +86,7 @@ jobs:
           psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
             --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
 
+          psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE bridge_scale TEMPLATE life_ustc_test'
           docker run --rm --memory=2500m --memory-swap=2500m --network host \
             -v "$PWD/tests:/app/tests:ro,Z" \
             -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
@@ -94,7 +95,7 @@ jobs:
       - name: Measure three production-sized generations
         env:
           DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
-        run: python3 tests/integration/fullscale.py
+        run: DATABASE_URL="${IMPORTER_DATABASE_URL%/*}/bridge_scale" python3 tests/integration/fullscale.py
       - name: Log in to GHCR
         if: inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
