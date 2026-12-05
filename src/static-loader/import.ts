@@ -347,17 +347,34 @@ async function importSnapshot(
       roomTypeMap,
     );
     const adminClassMap = await step(upsertAdminClasses, tx, adminClasses);
-    const sectionMap = await step(
-      upsertSections,
-      tx,
-      sections,
-      semesterMap,
-      departmentMap,
-      courseMap,
-      lookupMaps,
-      campusMap,
-      roomTypeMap,
-    );
+    const examSectionDbIds: number[] = [];
+    if (plan) plan.sections.length = 0;
+    const sectionMap = await step(async function syncSections() {
+      const ids = new Map<number, number>();
+      // Wide section records contain several JSON columns. Convert, bind and
+      // release one batch before creating the next batch's JSON strings.
+      for (let offset = 0; offset < sections.length; offset += 500) {
+        const batch = sections.slice(offset, offset + 500);
+        const written = await upsertSections(
+          tx,
+          batch,
+          semesterMap,
+          departmentMap,
+          courseMap,
+          lookupMaps,
+          campusMap,
+          roomTypeMap,
+        );
+        for (const [jwId, id] of written) ids.set(jwId, id);
+        for (const section of batch) {
+          if (examSemesterJwIds.has(section.semesterCode))
+            examSectionDbIds.push(written.get(section.jwId)!);
+        }
+        if (offset % 4000 === 3500) Bun.gc(true);
+      }
+      sections.length = 0;
+      return ids;
+    });
     if (
       plan?.officialProfiles &&
       (plan.officialProfiles.courses.length ||
@@ -386,9 +403,6 @@ async function importSnapshot(
     );
 
     const sectionDbIds = Array.from(sectionMap.values());
-    const examSectionDbIds = sections
-      .filter((section) => examSemesterJwIds.has(section.semesterCode))
-      .map((section) => sectionMap.get(section.jwId) as number);
     await step(
       writeSectionTeachers,
       tx,

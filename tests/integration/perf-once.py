@@ -51,6 +51,9 @@ with TemporaryDirectory() as tmp:
    ("const youngEvents = loadYoungEvents","young"),
    ("const runInTransaction =","postgres"),
    ("await step(async function syncSchedules","postgres_schedules"),
+   ("const sectionMap = await step","postgres_sections"),
+   ("const profileStats = await step","postgres_profiles"),
+   ("const scheduleGroupMap = await step","postgres_relations"),
    ("const examMap = await step","postgres_finish")]
   for f in ["import.ts","academic-plan.ts","manifest-import.ts"]:
    file=loader/f
@@ -122,6 +125,9 @@ with TemporaryDirectory() as tmp:
   finally:subprocess.run(["docker","rm","-f",name])
  # Compare business keys independently of database-assigned surrogate IDs.
  for query in [
+  """SELECT to_jsonb(c) - 'id' FROM "Course" c ORDER BY c."jwId" """,
+  """SELECT to_jsonb(s) - 'id' FROM "Section" s ORDER BY s."jwId" """,
+  """SELECT to_jsonb(e) - 'id' FROM "Exam" e ORDER BY e."jwId" """,
   """SELECT id,"snapshotSha256" FROM "StaticImportState" WHERE id LIKE 'semester:%' OR id='section-page-core' ORDER BY id""",
   """SELECT cs."jwId",sg."jwId",r."jwId",s.date,s.weekday,s.periods,s."startTime",s."endTime",s.experiment,s."customPlace",s."lessonType",s."weekIndex",s."exerciseClass",s."startUnit",s."endUnit",t."jwId",p.periods,p."exerciseClass" FROM "Schedule" s JOIN "Section" cs ON cs.id=s."sectionId" JOIN "ScheduleGroup" sg ON sg.id=s."scheduleGroupId" LEFT JOIN "Room" r ON r.id=s."roomId" LEFT JOIN "_ScheduleTeachers" p ON p."A"=s.id LEFT JOIN "Teacher" t ON t.id=p."B" ORDER BY 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18"""
  ]:

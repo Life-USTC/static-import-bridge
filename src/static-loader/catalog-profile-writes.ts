@@ -64,17 +64,21 @@ export async function upsertOfficialProfiles(
       processed = 0;
     }
     processed += batch.length;
-    const values = batch.map(
-      ({ jwId, payloadJson }) =>
-        Prisma.sql`(${jwId}::int, ${payloadJson}::jsonb)`,
-    );
+    // Each payload is already validated JSON. Send it once as a bound
+    // recordset, without escaping every document into another JSON string.
+    const input =
+      "[" +
+      batch
+        .map(({ jwId, payloadJson }) => `[${jwId},${payloadJson}]`)
+        .join(",") +
+      "]";
     const counts = await writeMatchedProfiles(
       tx,
       "Course",
       Prisma.sql`
-      SELECT c.id, p.payload, false AS conflict
-      FROM (VALUES ${Prisma.join(values)}) AS p(jw_id, payload)
-      LEFT JOIN "Course" c ON c."jwId" = p.jw_id
+      SELECT c.id, p.row->1 AS payload, false AS conflict
+      FROM jsonb_array_elements(${input}::jsonb) AS p(row)
+      LEFT JOIN "Course" c ON c."jwId" = (p.row->>0)::int
     `,
     );
     stats.courses += counts.matched;
@@ -87,22 +91,27 @@ export async function upsertOfficialProfiles(
       processed = 0;
     }
     processed += batch.length;
-    const values = batch.map(
-      ({ jwId, courseJwId, semesterJwId, payloadJson }) =>
-        Prisma.sql`(${jwId}::int, ${courseJwId}::int, ${semesterJwId}::int, ${payloadJson}::jsonb)`,
-    );
+    const input =
+      "[" +
+      batch
+        .map(
+          ({ jwId, courseJwId, semesterJwId, payloadJson }) =>
+            `[${jwId},${courseJwId},${semesterJwId},${payloadJson}]`,
+        )
+        .join(",") +
+      "]";
     const counts = await writeMatchedProfiles(
       tx,
       "Section",
       Prisma.sql`
-      SELECT s.id, p.payload,
+      SELECT s.id, p.row->3 AS payload,
         (s.id IS NOT NULL AND (
           s."courseId" IS DISTINCT FROM c.id OR term.id IS NULL OR s."semesterId" IS DISTINCT FROM term.id
         )) AS conflict
-      FROM (VALUES ${Prisma.join(values)}) AS p(jw_id, course_id, semester_id, payload)
-      LEFT JOIN "Section" s ON s."jwId" = p.jw_id
-      LEFT JOIN "Semester" term ON term."jwId" = p.semester_id
-      LEFT JOIN "Course" c ON c."jwId" = p.course_id
+      FROM jsonb_array_elements(${input}::jsonb) AS p(row)
+      LEFT JOIN "Section" s ON s."jwId" = (p.row->>0)::int
+      LEFT JOIN "Course" c ON c."jwId" = (p.row->>1)::int
+      LEFT JOIN "Semester" term ON term."jwId" = (p.row->>2)::int
     `,
     );
     stats.sections += counts.matched;
