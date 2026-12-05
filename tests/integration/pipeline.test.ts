@@ -36,6 +36,11 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       INSERT INTO young_mobile_item_enrolment_list_result_records VALUES(1,5,'fixture-young','8');
       INSERT INTO young_event_payloads VALUES(5,'fixture-young',
         '{"id":"fixture-young","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}');
+      CREATE TABLE young_student_series_items
+        (parent_id TEXT, young_id TEXT, payload_json TEXT, observed_at TEXT);
+      INSERT INTO young_student_series_items VALUES('fixture-young','fixture-session',
+        '{"id":"fixture-session","pid":"fixture-young","itemName":"Ended session","itemStatus":34,"applyStatus":28,"module":"m"}',
+        '2026-01-01T00:00:00Z');
     `);
     // Exercise real mapped rows and change their values on each generation.
     snapshot.exec(`UPDATE metadata SET value='10000' WHERE key='jw_schedule_chunk_size';
@@ -251,6 +256,13 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         nested: { values: [] },
         bigIdentifier: "1296303965593841666",
       },
+    ]);
+    const series = await pool.query(`
+      SELECT name, "isActive", "moduleCode", "rawJson"->>'pid' AS parent
+      FROM "YoungEvent" WHERE "youngId"='fixture-session'
+    `);
+    expect(series.rows).toEqual([
+      { name: "Ended session", isActive: false, moduleCode: "m", parent: "fixture-young" },
     ]);
   } finally {
     worker?.kill("SIGTERM");
