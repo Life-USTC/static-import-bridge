@@ -122,6 +122,13 @@ export async function writeTeacherAssignments(
     const existing = await tx.teacherAssignment.findMany({
       where: { sectionId: { in: ids } },
     });
+    const updates = new Map<
+      string,
+      {
+        data: Prisma.TeacherAssignmentUpdateManyMutationInput;
+        ids: number[];
+      }
+    >();
     for (const previous of existing) {
       const key = `${previous.sectionId}:${previous.teacherId}`;
       const next = desired.get(key);
@@ -140,10 +147,25 @@ export async function writeTeacherAssignments(
         previous.teacherTitleId !== next.teacherTitleId ||
         JSON.stringify(previous.weekIndices) !== JSON.stringify(weeks)
       ) {
-        await tx.teacherAssignment.update({
-          where: { id: previous.id },
-          data: next,
-          select: { id: true },
+        const data = {
+          role: next.role,
+          period: next.period,
+          weekIndices: next.weekIndices,
+          weekIndicesMsg: next.weekIndicesMsg,
+          teacherLessonTypeId: next.teacherLessonTypeId,
+          teacherTitleId: next.teacherTitleId,
+        };
+        const updateKey = JSON.stringify({ ...data, weekIndices: weeks });
+        const group = updates.get(updateKey);
+        if (group) group.ids.push(previous.id);
+        else updates.set(updateKey, { data, ids: [previous.id] });
+      }
+    }
+    for (const { data, ids: changedIds } of updates.values()) {
+      for (const batch of chunks(changedIds, 1000)) {
+        await tx.teacherAssignment.updateMany({
+          where: { id: { in: batch } },
+          data,
         });
       }
     }
