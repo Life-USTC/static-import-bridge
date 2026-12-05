@@ -26,11 +26,11 @@ export async function syncYoungSnapshot(
   if (current?.youngSyncedAt && syncedAt <= current.youngSyncedAt)
     return undefined;
   await syncYoungEvents(tx, builds, { observedAt: syncedAt, complete: true });
-  await syncYoungOrganizationSources(tx, builds, {
+  const eventIds = await syncYoungOrganizationSources(tx, builds, {
     sourceObservedAt: syncedAt,
     complete: true,
   });
-  await syncYoungOrganizations(tx, builds, names);
+  await syncYoungOrganizations(tx, builds, names, eventIds);
   return syncedAt;
 }
 
@@ -276,8 +276,11 @@ export async function syncYoungEvents(
   await tx.youngEvent.updateMany({
     where:
       builds.length === 0
-        ? {}
-        : { youngId: { notIn: builds.map((build) => build.youngId) } },
+        ? { sourceMissing: false }
+        : {
+            sourceMissing: false,
+            youngId: { notIn: builds.map((build) => build.youngId) },
+          },
     data: { sourceMissing: true },
   });
 }

@@ -4,10 +4,14 @@ import { syncYoungOrganizationSources } from "@/static-loader/young-organization
 import type { YoungEventBuild } from "@/static-loader/young-plan";
 
 const events = { findMany: vi.fn() };
-const execute = vi.fn();
+const sources = {
+  createMany: vi.fn(),
+  updateMany: vi.fn(),
+  deleteMany: vi.fn(),
+};
 const tx = {
   youngEvent: events,
-  $executeRawUnsafe: execute,
+  youngEventOrganizationSource: sources,
 } as unknown as Prisma.TransactionClient;
 const at = new Date("2030-01-02T00:00:00Z");
 const build = (
@@ -36,34 +40,34 @@ describe("event-local Young organization source writes", () => {
       ],
       { sourceObservedAt: at, complete: true },
     );
-    const [sql, ...params] = execute.mock.calls[0];
-    expect(sql).not.toContain("a,b");
-    expect(params).toEqual([
-      93,
-      "sponsor",
-      "shared",
-      at,
-      93,
-      "organizer",
-      "shared",
-      at,
-      93,
-      "organizer",
-      "a,b",
-      at,
-      93,
-      "organizer",
-      "Ａ",
-      at,
-      93,
-      "organizer",
-      "A",
-      at,
+    const { data, skipDuplicates } = sources.createMany.mock.calls[0][0];
+    expect(skipDuplicates).toBe(true);
+    expect(data).toEqual([
+      {
+        eventId: 93,
+        role: "sponsor",
+        sourceId: "shared",
+        sourceObservedAt: at,
+      },
+      ...["shared", "a,b", "Ａ", "A"].map((sourceId) => ({
+        eventId: 93,
+        role: "organizer",
+        sourceId,
+        sourceObservedAt: at,
+      })),
     ]);
-    expect(JSON.parse(execute.mock.calls[1][1])).toEqual([
-      { eventId: 93, role: "sponsor", ids: ["shared"] },
-      { eventId: 93, role: "organizer", ids: ["shared", "a,b", "Ａ", "A"] },
-    ]);
+    expect(sources.deleteMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { eventId: 93, role: "sponsor", sourceId: { notIn: ["shared"] } },
+          {
+            eventId: 93,
+            role: "organizer",
+            sourceId: { notIn: ["shared", "a,b", "Ａ", "A"] },
+          },
+        ],
+      },
+    });
   });
 
   it("does not delete for a partial snapshot or an incomplete role", async () => {
@@ -77,10 +81,9 @@ describe("event-local Young organization source writes", () => {
       [build({ organizer: { ids: ["b"], complete: false } })],
       { sourceObservedAt: at, complete: true },
     );
-    expect(execute).toHaveBeenCalledTimes(2);
-    expect(execute.mock.calls.every(([sql]) => sql.startsWith("INSERT"))).toBe(
-      true,
-    );
+    expect(sources.createMany).toHaveBeenCalledTimes(2);
+    expect(sources.updateMany).toHaveBeenCalledTimes(2);
+    expect(sources.deleteMany).not.toHaveBeenCalled();
   });
 
   it("distinguishes an explicit complete empty role from an unknown role", async () => {
@@ -94,10 +97,10 @@ describe("event-local Young organization source writes", () => {
       [build({ sponsor: { ids: [], complete: true } })],
       { sourceObservedAt: at, complete: true },
     );
-    expect(execute).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(execute.mock.calls[0][1])).toEqual([
-      { eventId: 93, role: "sponsor", ids: [] },
-    ]);
+    expect(sources.createMany).not.toHaveBeenCalled();
+    expect(sources.deleteMany).toHaveBeenCalledWith({
+      where: { OR: [{ eventId: 93, role: "sponsor" }] },
+    });
   });
 
   it("refuses a missing event or an invalid source time instead of fabricating identity or time", async () => {
@@ -115,6 +118,6 @@ describe("event-local Young organization source writes", () => {
         complete: true,
       }),
     ).rejects.toThrow("valid source timestamp");
-    expect(execute).not.toHaveBeenCalled();
+    expect(sources.createMany).not.toHaveBeenCalled();
   });
 });

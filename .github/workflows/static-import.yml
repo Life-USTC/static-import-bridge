@@ -10,7 +10,7 @@ jobs:
   static-import:
     name: Static import
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16
@@ -86,11 +86,21 @@ jobs:
           psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
             --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
 
+          for db in perf_before perf_after; do
+            psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db TEMPLATE life_ustc_test"
+          done
           docker run --rm --memory=2500m --memory-swap=2500m --network host \
             -v "$PWD/tests:/app/tests:ro,Z" \
             -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
             life-ustc-static-import:ci bun test tests/integration/pipeline.test.ts
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2b095e2eb3c28db5b7485c86a76281df16a3d498
+          path: .baseline
+          persist-credentials: false
+      - name: Compare import wall time, CPU and RSS
+        run: python3 tests/integration/perf-once.py
       - name: Log in to GHCR
         if: inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4

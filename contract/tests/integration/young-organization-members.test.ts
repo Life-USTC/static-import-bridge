@@ -80,5 +80,52 @@ staticImporterTest(
       { role: "organizer", organization: { sourceId: "02", name: "同名组织" } },
       { role: "sponsor", organization: { sourceId: "03", name: null } },
     ]);
+    // Cross the projection page boundary and preserve the unknown sponsor role.
+    const ids = Array.from({ length: 1001 }, (_, index) => "page-" + index);
+    await importer.$transaction((tx) =>
+      syncYoungSnapshot(
+        tx,
+        [
+          {
+            ...event,
+            organizationSources: { organizer: { ids, complete: true } },
+          },
+        ],
+        new Date("2030-01-03T00:00:00Z"),
+      ),
+    );
+    expect(
+      await importer.youngEventOrganizationMember.count({
+        where: { role: "organizer" },
+      }),
+    ).toBe(ids.length);
+    expect(
+      await importer.youngEventOrganizationMember.count({
+        where: { role: "sponsor" },
+      }),
+    ).toBe(1);
+
+    await importer.$transaction((tx) =>
+      syncYoungSnapshot(
+        tx,
+        [
+          {
+            ...event,
+            organizationSources: { organizer: { ids: [], complete: true } },
+          },
+        ],
+        new Date("2030-01-04T00:00:00Z"),
+      ),
+    );
+    expect(
+      await importer.youngEventOrganizationMember.count({
+        where: { role: "organizer" },
+      }),
+    ).toBe(0);
+    expect(
+      await importer.youngEventOrganizationMember.count({
+        where: { role: "sponsor" },
+      }),
+    ).toBe(1);
   },
 );
