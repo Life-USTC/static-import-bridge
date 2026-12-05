@@ -13,12 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  database-contract:
+    uses: ./.github/workflows/database-contract.yml
+
   test:
     name: Test
     if: github.event_name != 'push'
     uses: ./.github/workflows/static-import.yml
 
   release:
+    needs: database-contract
     name: Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:

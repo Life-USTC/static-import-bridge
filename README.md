@@ -21,13 +21,11 @@ The worker is limited to 2500 MiB of memory with no swap, matching the full-snap
 | Collection, partial-source retention and assembly | Static | Offline collectors, SQLite completeness, manifest and signed notification tests |
 | Mapping, generation checks and durable queue | Bridge | Go race tests and offline Bun cases against the image |
 | SQLite to PostgreSQL and cache acknowledgement | Bridge | Run that image against the pinned Server migrations and restricted grants; assert committed data, replay and an HTTP purge receipt |
-| Server schema or grant changes | Server | Run the pinned released Bridge image against the candidate Server schema and verify imported rows; Server owns the actual cache endpoint and its tests |
+| Server schema or grant changes | Server | Verify application-facing database behavior and the actual cache endpoint using PostgreSQL fixtures |
 | Host packaging | Bridge | Extract Compose and units from the tested image and resolve both services against the candidate image |
 
-For a schema addition, first verify the released importer against the candidate
-Server migrations and deploy the compatible schema. Then advance
-`server-contract.env` in Bridge, release the importer, and update Server's
-compatibility image pin. A breaking change needs a compatibility window that
+Bridge runs its database contract suite against its pinned Server checkout on PRs and against Server main on a daily schedule. Server CI has no importer dependency. For a schema addition, deploy a backward-compatible migration before advancing
+`server-contract.env` and releasing the importer. A breaking change needs a compatibility window that
 allows the previous importer to run during deployment and rollback. For a new
 snapshot format, deploy a reader compatible with both generations before
 switching the Static publisher. After rollout, follow one delivery through the
