@@ -103,22 +103,19 @@ function mergeTeacherOccurrences(
   occurrences: readonly TeacherOccurrence[],
   catalogOccurrences: readonly CatalogTeacherOccurrence[],
 ): TeacherBuild {
-  const latestSemester = Math.max(
-    ...occurrences.map((occurrence) => occurrence.semesterCode),
-  );
-  const merged: Partial<TeacherBuild> = {
-    jwId: teacherJwId,
-  };
-  for (const semester of [
-    ...new Set(occurrences.map((occurrence) => occurrence.semesterCode)),
-  ].sort((a, b) => a - b)) {
-    const semesterOccurrences = occurrences.filter(
-      (occurrence) => occurrence.semesterCode === semester,
-    );
+  const bySemester = new Map<number, TeacherBuild[]>();
+  let latestSemester = -Infinity;
+  for (const { semesterCode, teacher } of occurrences) {
+    latestSemester = Math.max(latestSemester, semesterCode);
+    const group = bySemester.get(semesterCode);
+    if (group) group.push(teacher);
+    else bySemester.set(semesterCode, [teacher]);
+  }
+  const merged: Partial<TeacherBuild> = { jwId: teacherJwId };
+  for (const semester of [...bySemester.keys()].sort((a, b) => a - b)) {
+    const semesterOccurrences = bySemester.get(semester)!;
     for (const field of metadataFields) {
-      const value = canonicalValue(
-        semesterOccurrences.map(({ teacher }) => teacher[field]),
-      );
+      const value = canonicalValue(teacherValues(semesterOccurrences, field));
       if (value != null) Object.assign(merged, { [field]: value });
     }
   }
@@ -143,21 +140,31 @@ function mergeTeacherOccurrences(
   return merged as TeacherBuild;
 }
 
+function* teacherValues(
+  teachers: readonly TeacherBuild[],
+  field: keyof TeacherBuild,
+) {
+  for (const teacher of teachers) yield teacher[field];
+}
+
 function canonicalValue(
-  values: readonly (string | number | undefined)[],
+  values: Iterable<string | number | undefined>,
 ): string | number | undefined {
-  const present = values.filter(
-    (value): value is string | number => value != null && value !== "",
-  );
-  if (present.length === 0) return undefined;
   const counts = new Map<string | number, number>();
-  for (const value of present) {
-    counts.set(value, (counts.get(value) ?? 0) + 1);
+  for (const value of values) {
+    if (value != null && value !== "")
+      counts.set(value, (counts.get(value) ?? 0) + 1);
   }
-  return [...counts].sort(
-    ([leftValue, leftCount], [rightValue, rightCount]) => {
-      if (leftCount !== rightCount) return rightCount - leftCount;
-      return String(leftValue).localeCompare(String(rightValue));
-    },
-  )[0][0];
+  let selected: string | number | undefined;
+  let most = 0;
+  for (const [value, count] of counts) {
+    if (
+      count > most ||
+      (count === most && String(value).localeCompare(String(selected)) < 0)
+    ) {
+      selected = value;
+      most = count;
+    }
+  }
+  return selected;
 }
