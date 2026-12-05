@@ -3,6 +3,7 @@ import type { ScheduleBuild } from "./mappers";
 /** Keep historical schedules compressed by section until its semester needs writing. */
 export class SchedulePlan {
   private readonly sections = new Map<number, Uint8Array>();
+  private readonly counts = new Map<number, number>();
   private readonly decoder = new TextDecoder();
   private page = Buffer.alloc(0);
   private used = 0;
@@ -20,9 +21,14 @@ export class SchedulePlan {
     this.used += bytes.length;
     this.sections.set(id, packed);
     this.count += lines.length;
+    this.counts.set(id, lines.length);
     // A section is already compacted. Release discarded source rows and
     // schedule keys periodically during multi-million-row imports.
     if (this.sections.size % 4096 === 0) Bun.gc(true);
+  }
+
+  sectionCount(id: number): number {
+    return this.counts.get(id) ?? 0;
   }
 
   keepSections(ids: ReadonlySet<number>): void {

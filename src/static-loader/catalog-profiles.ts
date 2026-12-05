@@ -11,7 +11,8 @@ export {
 const courseTables = ["catalog_teach_course_infos", "jw_catalog_course_infos"];
 const sectionTables = ["catalog_teach_lesson_infos", "jw_catalog_lesson_infos"];
 export const profileTables = [...courseTables, ...sectionTables];
-type ProfileSnapshot = Pick<Snapshot, "hasTable" | "iterateAll">;
+type ProfileSnapshot = Pick<Snapshot, "hasTable" | "iterateAll"> &
+  Partial<Pick<Snapshot, "iterateProfileIdentities" | "createProfileStore">>;
 
 type Profile = {
   jwId: number;
@@ -105,7 +106,7 @@ function readProfiles<T extends Profile>(
   mapper: (row: SnapshotRow, source: ParsedProfile) => T | undefined,
   identityKey: (profile: T) => string,
 ) {
-  const store = new ProfileStore();
+  const store = snapshot.createProfileStore?.() ?? new ProfileStore();
   const combined = new Map<number, T>();
   const owners = new Map<string, number>();
   const blockedIds = new Set<number>();
@@ -117,7 +118,8 @@ function readProfiles<T extends Profile>(
     const byKey = new Map<string, number>();
     const invalid = new Set<number>();
     let batchSize = 0;
-    for (const row of snapshot.iterateAll(table)) {
+    for (const row of snapshot.iterateProfileIdentities?.(table) ??
+      snapshot.iterateAll(table)) {
       if (++batchSize % 8192 === 0) Bun.gc(true);
       const source = parseProfile(row);
       const profile = source && mapper(row, source);

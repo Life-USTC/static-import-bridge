@@ -140,3 +140,47 @@ it("supplements missing profile fields from JW without replacing catalog values 
   });
   expect(profiles.courseIdentityConflicts).toBeGreaterThan(0);
 });
+
+it("projects JSON identities with the same validation and JSON types as full documents", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { Snapshot } = await import("../src/static-loader/snapshot");
+  const dir = mkdtempSync(join(tmpdir(), "profile-identities-"));
+  const file = join(dir, "snapshot.sqlite");
+  try {
+    const db = new Database(file, { create: true });
+    db.run(
+      "CREATE TABLE catalog_teach_course_infos (id INTEGER, code TEXT, payload_json TEXT)",
+    );
+    const rows = [
+      info(1, "A"),
+      { id: 1, code: "A", payload_json: '{"id":true,"code":"A"}' },
+      info(2, "B"),
+      { id: 3, code: "C", payload_json: "invalid" },
+      { id: 4, code: "D", payload_json: '{"id":"4","code":"D"}' },
+      info(5, "E", {
+        name: { cn: "保留详情" },
+        extra: { values: [null, true, 0] },
+      }),
+    ];
+    for (const row of rows)
+      db.query("INSERT INTO catalog_teach_course_infos VALUES(?,?,?)").run(
+        row.id,
+        row.code,
+        row.payload_json,
+      );
+    db.close();
+    const source = new Snapshot(file);
+    try {
+      expect(loadCatalogProfiles(source)).toEqual(
+        loadCatalogProfiles(snapshot({ catalog_teach_course_infos: rows })),
+      );
+    } finally {
+      source.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

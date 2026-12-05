@@ -39,6 +39,8 @@ export function loadSections(
   );
   const suggestWeeks = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_suggestScheduleWeeks",
+    "parent_store_id",
+    ["value"],
   );
   const jsonParams = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_scheduleJsonParams",
@@ -136,6 +138,8 @@ function loadScheduleAssignments(
   );
   const weekIndices = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_weekIndices",
+    "parent_store_id",
+    ["value"],
   );
   const adminClasses = snapshot.queryGrouped(
     "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
@@ -242,7 +246,7 @@ export function loadScheduleData(
   };
   const schedules = new SchedulePlan();
   let currentLesson: number | undefined;
-  for (const row of snapshot.iterateSchedulesByLesson()) {
+  for (const row of snapshot.iterateSchedulesByLesson(importedSectionJwIds)) {
     const sectionJwId = asInt(row.lessonId);
     if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
     if (sectionJwId !== currentLesson) {

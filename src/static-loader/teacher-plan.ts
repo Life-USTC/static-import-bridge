@@ -30,6 +30,7 @@ export function loadTeachers(snapshot: Snapshot): TeacherImportPlan {
   const scheduleRowOccurrences = new Set<string>();
   for (const row of snapshot.iterateAll(
     "jw_ws_schedule_table_datum_result_scheduleList",
+    ["lessonId", "teacherId", "personId", "personName", "semester_id"],
   )) {
     const sectionJwId = asInt(row.lessonId);
     if (sectionJwId == null) continue;

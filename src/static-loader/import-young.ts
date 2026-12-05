@@ -14,9 +14,11 @@ import type { YoungEventBuild } from "./young-plan";
 /** Skip reused or older Young data even when another dataset advances the snapshot. */
 export async function syncYoungSnapshot(
   tx: Prisma.TransactionClient,
-  builds: YoungEventBuild[],
+  builds: YoungEventBuild[] | (() => YoungEventBuild[]),
   syncedAt: Date | undefined,
-  names: Parameters<typeof syncYoungOrganizations>[2] = [],
+  names:
+    | Parameters<typeof syncYoungOrganizations>[2]
+    | (() => Parameters<typeof syncYoungOrganizations>[2]) = [],
 ): Promise<Date | undefined> {
   if (!syncedAt) return undefined;
   const current = await tx.staticImportState.findUnique({
@@ -25,12 +27,14 @@ export async function syncYoungSnapshot(
   });
   if (current?.youngSyncedAt && syncedAt <= current.youngSyncedAt)
     return undefined;
-  await syncYoungEvents(tx, builds, { observedAt: syncedAt, complete: true });
-  const eventIds = await syncYoungOrganizationSources(tx, builds, {
+  const events = typeof builds === "function" ? builds() : builds;
+  const organizations = typeof names === "function" ? names() : names;
+  await syncYoungEvents(tx, events, { observedAt: syncedAt, complete: true });
+  const eventIds = await syncYoungOrganizationSources(tx, events, {
     sourceObservedAt: syncedAt,
     complete: true,
   });
-  await syncYoungOrganizations(tx, builds, names, eventIds);
+  await syncYoungOrganizations(tx, events, organizations, eventIds);
   return syncedAt;
 }
 
