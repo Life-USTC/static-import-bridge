@@ -10,7 +10,7 @@ jobs:
   static-import:
     name: Static import
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 120
     services:
       postgres:
         image: postgres:16
@@ -91,6 +91,10 @@ jobs:
             -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
             life-ustc-static-import:ci bun test tests/integration/pipeline.test.ts
 
+      - name: Measure three production-sized generations
+        env:
+          DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
+        run: python3 tests/integration/fullscale.py
       - name: Log in to GHCR
         if: inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
