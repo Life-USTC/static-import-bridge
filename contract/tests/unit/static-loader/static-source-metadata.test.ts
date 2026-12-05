@@ -107,6 +107,27 @@ describe("school source metadata", () => {
     ).toEqual([{ jwId: 8535, nameCn: null, nameEn: null }]);
   });
 
+  it("deduplicates the same room and headcount within an exam", () => {
+    const rooms = [
+      { room: "3A102", count: 8 },
+      { room: "3A102", count: 8 },
+    ];
+    expect(
+      mapExam({ id: 13909, examTakeCount: 8 }, { id: 101 }, undefined, rooms),
+    ).toMatchObject({ examTakeCount: 8, rooms: [{ room: "3A102", count: 8 }] });
+    expect(
+      mapExam({ id: 13909 }, { id: 101 }, undefined, [
+        ...rooms,
+        { room: "3A102", count: 5 },
+        { room: "3A104", count: 8 },
+      ])?.rooms,
+    ).toEqual([
+      { room: "3A102", count: 8 },
+      { room: "3A102", count: 5 },
+      { room: "3A104", count: 8 },
+    ]);
+  });
+
   it("rejects monitor records without school identity instead of matching a name", () => {
     expect(() =>
       mapExam({ id: 401 }, { id: 101 }, undefined, [], [{ cn: "同名教师" }]),
