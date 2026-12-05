@@ -3,6 +3,7 @@ import { asFloat, asInt, asString, type SnapshotRow } from "./snapshot-values";
 
 const ACTIVE_TABLE = "young_mobile_item_enrolment_list_result_records";
 const ENDED_TABLE = "young_mobile_item_end_list_result_records";
+const EVENT_PAYLOADS = "young_event_payloads";
 
 /** Only successful Young fetches carry this timestamp; unrelated builders preserve it. */
 export function youngSnapshotSyncedAt(snapshot: Snapshot): Date | undefined {
@@ -246,6 +247,7 @@ function mapYoungEventRow(
   isActive: boolean,
   placeSnapshot?: YoungPlaceSnapshot,
   organizerSourceArrays?: OrganizerSourceArrays,
+  originalJson?: string,
 ): YoungEventBuild | null {
   const youngId = asString(row.id);
   if (youngId == null) return null;
@@ -305,7 +307,7 @@ function mapYoungEventRow(
     applyStartAt: asShanghaiDateTime(row.applySt),
     applyEndAt: asShanghaiDateTime(row.applyEt),
     isActive,
-    rawJson: JSON.stringify(raw),
+    rawJson: originalJson ?? JSON.stringify(raw),
     description: asString(row.baseContent),
     participationNotes: asString(row.conceive),
     activityLevel: asString(row.activityLevel_dictText),
@@ -327,6 +329,43 @@ function mapYoungEventRow(
     updatedAtUpstream: asShanghaiDateTime(row.updateTime),
     places: placeSnapshot?.places,
   };
+}
+
+function eventPayloadKey(fetchId: unknown, youngId: unknown): string {
+  if (
+    typeof fetchId !== "number" ||
+    !Number.isSafeInteger(fetchId) ||
+    fetchId <= 0 ||
+    typeof youngId !== "string" ||
+    !youngId
+  ) {
+    throw new Error("Invalid Young source payload identity");
+  }
+  return `${fetchId}:${youngId}`;
+}
+
+function loadEventPayloads(snapshot: Snapshot): Map<string, string> | undefined {
+  if (!snapshot.hasTable(EVENT_PAYLOADS)) return undefined;
+  const payloads = new Map<string, string>();
+  for (const row of snapshot.queryAll(EVENT_PAYLOADS)) {
+    const key = eventPayloadKey(row.fetch_id, row.young_id);
+    const json = row.payload_json;
+    if (typeof json !== "string" || payloads.has(key)) {
+      throw new Error("Invalid or duplicate Young source payload");
+    }
+    const data: unknown = JSON.parse(json);
+    if (
+      !data ||
+      typeof data !== "object" ||
+      !("id" in data) ||
+      (typeof data.id !== "string" && typeof data.id !== "number") ||
+      asString(data.id) !== row.young_id
+    ) {
+      throw new Error("Young source payload does not match its event");
+    }
+    payloads.set(key, json);
+  }
+  return payloads;
 }
 
 /**
@@ -390,6 +429,7 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
   if (metadata.young_events_mode == null) return null;
 
   const merged = new Map<string, YoungEventBuild>();
+  const payloads = loadEventPayloads(snapshot);
   // Ended first so active rows win on a youngId conflict.
   for (const [table, isActive] of [
     [ENDED_TABLE, false],
@@ -400,14 +440,23 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
     const organizerArraysByRecord = loadOrganizerSourceArrays(snapshot, table);
     for (const row of snapshot.queryAll(table)) {
       const storeId = asInt(row.store_id);
+      let originalJson: string | undefined;
+      if (payloads != null) {
+        const key = eventPayloadKey(row.fetch_id, asString(row.id));
+        originalJson = payloads.get(key);
+        if (originalJson == null) throw new Error("Missing Young source payload");
+        payloads.delete(key);
+      }
       const build = mapYoungEventRow(
         row,
         isActive,
         storeId == null ? undefined : placesByRecord.get(storeId),
         storeId == null ? undefined : organizerArraysByRecord.get(storeId),
+        originalJson,
       );
       if (build != null) merged.set(build.youngId, build);
     }
   }
+  if (payloads?.size) throw new Error("Young source payload has no matching record");
   return [...merged.values()];
 }

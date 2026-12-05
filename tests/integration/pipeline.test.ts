@@ -25,6 +25,18 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         "utf8",
       ),
     );
+    snapshot.exec(`
+      INSERT INTO metadata VALUES('young_events_mode','full');
+      INSERT INTO metadata VALUES('young_events_synced_at','2026-01-01T00:00:00Z');
+      CREATE TABLE young_mobile_item_enrolment_list_result_records
+        (store_id INTEGER, fetch_id INTEGER, id TEXT, itemLimitNum TEXT);
+      CREATE TABLE young_mobile_item_end_list_result_records
+        (store_id INTEGER, fetch_id INTEGER, id TEXT);
+      CREATE TABLE young_event_payloads (fetch_id INTEGER, young_id TEXT, payload_json TEXT);
+      INSERT INTO young_mobile_item_enrolment_list_result_records VALUES(1,5,'fixture-young','8');
+      INSERT INTO young_event_payloads VALUES(5,'fixture-young',
+        '{"id":"fixture-young","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}');
+    `);
     // Exercise real mapped rows and change their values on each generation.
     snapshot.exec(`UPDATE metadata SET value='10000' WHERE key='jw_schedule_chunk_size';
         CREATE TEMP TABLE seq AS WITH RECURSIVE numbers(n) AS
@@ -223,6 +235,22 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         JOIN "Semester" semester ON semester.id=section."semesterId" WHERE section."jwId"=101`);
     expect(result.rows).toEqual([
       { code: "FIXTURE.01", nameCn: "Fixture course", semester: "202501" },
+    ]);
+    const rawEvent = await pool.query(`
+      SELECT "limitNum", "rawJson"->'canSubmitWork' AS "canSubmitWork",
+             "rawJson"->'itemLimitNum' AS "rawLimit",
+             "rawJson"->'nested' AS nested,
+             "rawJson"->>'bigIdentifier' AS "bigIdentifier"
+      FROM "YoungEvent" WHERE "youngId"='fixture-young'
+    `);
+    expect(rawEvent.rows).toEqual([
+      {
+        limitNum: 8,
+        canSubmitWork: false,
+        rawLimit: 8,
+        nested: { values: [] },
+        bigIdentifier: "1296303965593841666",
+      },
     ]);
   } finally {
     worker?.kill("SIGTERM");
