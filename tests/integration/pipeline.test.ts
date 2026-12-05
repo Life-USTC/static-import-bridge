@@ -10,7 +10,7 @@ import { Pool } from "pg";
 // CI supplies a migrated database with the real restricted importer role.
 // Exercise the shipped worker, manifest verification, transaction and durable
 // queue together. Fast protocol/claim/cancellation tests live in Go.
-test.skipIf(!process.env.IMPORTER_DATABASE_URL)(
+test(
   "worker imports a published snapshot and consumes its durable delivery",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "bridge-pipeline-"));
@@ -21,7 +21,7 @@ test.skipIf(!process.env.IMPORTER_DATABASE_URL)(
     try {
       const snapshotPath = join(root, "snapshot.sqlite");
       const snapshot = new Database(snapshotPath, { create: true });
-      snapshot.exec(await readFile(new URL("fixtures/static-loader-snapshot.sql", import.meta.url), "utf8"));
+      snapshot.exec(await readFile(new URL("../fixtures/static-loader-snapshot.sql", import.meta.url), "utf8"));
       snapshot.close();
       const raw = await readFile(snapshotPath);
       const compressed = gzipSync(raw);

@@ -87,6 +87,10 @@ func Webhook(queue *Queue, secret, host string) http.Handler {
 			return
 		}
 		status, err := queue.Enqueue(r.Context(), Delivery{ID: id, ManifestURL: metadata.ManifestURL, SnapshotSHA256: metadata.SHA256, GeneratedAt: metadata.GeneratedAt})
+		if err == errDeliveryConflict {
+			fail(409, "delivery_conflict")
+			return
+		}
 		if err != nil {
 			fail(503, "queue_unavailable")
 			return

@@ -138,6 +138,8 @@ func TestSignedDeliveryThroughWorker(t *testing.T) {
 		{"outside origin", "secret", timestamp, bytes.ReplaceAll(body, []byte("static.example"), []byte("other.example")), 400},
 		{"oversized", "secret", timestamp, bytes.Repeat([]byte("x"), maxBody+1), 413},
 		{"accepted", "secret", timestamp, body, 202},
+		{"same delivery", "secret", timestamp, body, 202},
+		{"conflicting delivery", "secret", timestamp, bytes.ReplaceAll(body, []byte(delivery().SnapshotSHA256), []byte(strings.Repeat("0", 64))), 409},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
