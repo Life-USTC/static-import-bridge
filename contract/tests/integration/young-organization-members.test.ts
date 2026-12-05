@@ -4,7 +4,7 @@ import { staticImporterTest } from "../shared/static-importer-fixture";
 staticImporterTest(
   "persists canonical Young organizations and replaces only the complete role's memberships",
   { tags: ["@Young/Service"] },
-  async ({ importer }, { expect }) => {
+  async ({ importer, expect }) => {
     const seenAt = new Date("2030-01-01T00:00:00Z");
     const event = {
       youngId: "source-organizations",
