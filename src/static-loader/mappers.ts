@@ -768,6 +768,13 @@ export function mapExam(
   const jwId = asInt(row.id);
   const sectionJwId = asInt(lessonRow?.id);
   if (jwId == null || sectionJwId == null) return undefined;
+  const rooms = new Map<string, { room: string; count: number }>();
+  for (const row of roomRows) {
+    const room = asString(row.room);
+    if (room == null) continue;
+    const count = asInt(row.count);
+    rooms.set(JSON.stringify([room, count]), { room, count: count ?? 0 });
+  }
   return {
     jwId,
     examType: asInt(row.examType),
@@ -793,12 +800,7 @@ export function mapExam(
     }),
     examBatchJwId: asInt(examBatchRow?.id),
     sectionJwId,
-    rooms: roomRows
-      .map((r) => ({
-        room: asString(r.room) ?? "",
-        count: asInt(r.count) ?? 0,
-      }))
-      .filter((r) => r.room !== ""),
+    rooms: [...rooms.values()],
   };
 }
 

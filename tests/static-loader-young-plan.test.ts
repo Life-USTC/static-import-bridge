@@ -36,6 +36,63 @@ function fakeSnapshot({
 }
 
 describe("static young event plan", () => {
+  it("imports public series sessions and keeps the current student lists authoritative", () => {
+    const byId = (
+      id: string,
+      parent: string,
+      observedAt: string,
+      data = {},
+    ) => ({
+      parent_id: parent,
+      young_id: id,
+      observed_at: observedAt,
+      payload_json: JSON.stringify({
+        id,
+        pid: parent,
+        itemStatus: 26,
+        applyStatus: 26,
+        organizer: ["01", "02"],
+        itemPlaceDTO: { places: [{ placeInfo: "3A102" }] },
+        ...data,
+      }),
+    });
+    const observed = "2026-09-15T01:00:00+00:00";
+    const events = loadYoungEvents(
+      fakeSnapshot({
+        tables: {
+          [ACTIVE_TABLE]: [
+            { id: "ongoing" },
+            { id: "regular", itemName: "Official list" },
+          ],
+          [ENDED_TABLE]: [{ id: "finished" }],
+          young_student_series_items: [
+            byId("new", "ongoing", observed),
+            byId("recently-closed", "ongoing", observed, { applyStatus: 28 }),
+            byId("stale", "ongoing", "2026-09-14T01:00:00+00:00"),
+            byId("history", "finished", observed),
+            byId("regular", "finished", observed, {
+              itemName: "Alternate row",
+            }),
+          ],
+        },
+      }),
+    );
+    expect(events).toHaveLength(7);
+    const lookup = (id: string) =>
+      events?.find((event) => event.youngId === id);
+    expect(lookup("new")).toMatchObject({
+      isActive: true,
+      upstreamOrganizerIds: ["01", "02"],
+      places: [{ placeInfo: "3A102" }],
+    });
+    for (const id of ["recently-closed", "stale", "history"])
+      expect(lookup(id)?.isActive).toBe(false);
+    expect(lookup("regular")).toMatchObject({
+      name: "Official list",
+      isActive: true,
+    });
+  });
+
   it("only marks snapshots complete when both event tables are present", () => {
     expect(
       isYoungEventsSnapshotComplete(

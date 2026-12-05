@@ -3,6 +3,7 @@ import { asFloat, asInt, asString, type SnapshotRow } from "./snapshot-values";
 
 const ACTIVE_TABLE = "young_mobile_item_enrolment_list_result_records";
 const ENDED_TABLE = "young_mobile_item_end_list_result_records";
+const SERIES_ITEMS = "young_student_series_items";
 const EVENT_PAYLOADS = "young_event_payloads";
 
 /** Only successful Young fetches carry this timestamp; unrelated builders preserve it. */
@@ -50,6 +51,7 @@ function asShanghaiDateTime(value: unknown): Date | undefined {
 }
 
 function asBinaryFlag(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
   const text = asString(value);
   if (text === "1") return true;
   if (text === "0") return false;
@@ -368,6 +370,86 @@ function loadEventPayloads(snapshot: Snapshot): Map<string, string> | undefined 
   return payloads;
 }
 
+function asObject(value: unknown): SnapshotRow | undefined {
+  return value != null && typeof value === "object" && !Array.isArray(value)
+    ? (value as SnapshotRow)
+    : undefined;
+}
+
+function youngEventPlace(row: SnapshotRow): YoungEventPlace | undefined {
+  const place = {
+    placeInfo: asString(row.placeInfo),
+    placeSt: asString(row.placeSt),
+    placeEt: asString(row.placeEt),
+  };
+  return place.placeInfo != null || place.placeSt != null ? place : undefined;
+}
+
+function addSeriesItems(
+  snapshot: Snapshot,
+  merged: Map<string, YoungEventBuild>,
+  syncedAt: string | undefined,
+) {
+  if (!snapshot.hasTable(SERIES_ITEMS)) return;
+  const observed = new Map<
+    string,
+    { observedAt: string; build: YoungEventBuild }
+  >();
+  for (const row of snapshot.queryAll(SERIES_ITEMS)) {
+    const {
+      parent_id: parentId,
+      young_id: youngId,
+      payload_json: json,
+      observed_at: observedAt,
+    } = row;
+    if (
+      typeof parentId !== "string" ||
+      typeof youngId !== "string" ||
+      typeof json !== "string" ||
+      typeof observedAt !== "string"
+    ) {
+      throw new Error("Invalid Young series observation");
+    }
+    const data = asObject(JSON.parse(json));
+    if (data?.id !== youngId || data.pid !== parentId || parentId === youngId) {
+      throw new Error(
+        "Young series observation does not match its activity IDs",
+      );
+    }
+    if (
+      merged.has(youngId) ||
+      (observed.get(youngId)?.observedAt ?? "") >= observedAt
+    )
+      continue;
+
+    const dto = asObject(data.itemPlaceDTO);
+    const places = Array.isArray(dto?.places)
+      ? dto.places.flatMap((value: unknown) => {
+          const row = asObject(value);
+          const place = row && youngEventPlace(row);
+          return place ? [place] : [];
+        })
+      : [];
+    const isActive =
+      observedAt === syncedAt &&
+      merged.get(parentId)?.isActive === true &&
+      asString(data.itemStatus) === "26" &&
+      asString(data.applyStatus) === "26";
+    const build = mapYoungEventRow(
+      data,
+      isActive,
+      dto && { places, rawItemPlaceDTO: dto },
+      undefined,
+      json,
+    );
+    if (build == null) throw new Error("Missing Young series activity ID");
+    build.upstreamOrganizerIds = build.organizationSources?.organizer?.ids;
+    build.upstreamSponsorIds = build.organizationSources?.sponsor?.ids;
+    observed.set(youngId, { observedAt, build });
+  }
+  for (const [id, { build }] of observed) merged.set(id, build);
+}
+
 /**
  * The upstream `itemPlaceDTO.places` array lands in the snapshot as two nested
  * subtables. Walk record store_id -> itemPlaceDTO.store_id -> places rows so
@@ -400,13 +482,8 @@ function loadPlacesByRecordStoreId(
         places: rows.map(upstreamColumns),
       });
       for (const row of rows) {
-        const place: YoungEventPlace = {
-          placeInfo: asString(row.placeInfo),
-          placeSt: asString(row.placeSt),
-          placeEt: asString(row.placeEt),
-        };
-        if (place.placeInfo == null && place.placeSt == null) continue;
-        places.push(place);
+        const place = youngEventPlace(row);
+        if (place) places.push(place);
       }
     }
     if (rawDtos.length > 0) {
@@ -458,5 +535,6 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
     }
   }
   if (payloads?.size) throw new Error("Young source payload has no matching record");
+  addSeriesItems(snapshot, merged, metadata.young_events_synced_at);
   return [...merged.values()];
 }
