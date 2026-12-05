@@ -11,11 +11,16 @@ test("signed deliveries deduplicate, conflict and exhaust their retry budget", a
   const queue = new Queue(dir);
   try {
     const handle = webhook(queue, "secret", "static.example");
-    const id = "delivery-123456789",
-      stamp = String(Math.floor(Date.now() / 1000));
-    async function send(sha: string, key = "secret") {
+    const id = "delivery-123456789";
+    async function send(
+      sha: string,
+      key = "secret",
+      host = "static.example",
+      seconds = Math.floor(Date.now() / 1000),
+    ) {
+      const stamp = String(seconds);
       const body = JSON.stringify({
-        manifestUrl: "https://static.example/snapshot-manifest.json",
+        manifestUrl: `https://${host}/snapshot-manifest.json`,
         sha256: sha.repeat(64),
         generatedAt: "2026-01-01T00:00:00Z",
       });
@@ -34,6 +39,8 @@ test("signed deliveries deduplicate, conflict and exhaust their retry budget", a
         }),
       );
     }
+    expect((await send("a", "secret", "static.example", 100)).status).toBe(400);
+    expect((await send("a", "secret", "other.example")).status).toBe(400);
     expect((await send("a", "other")).status).toBe(401);
     expect(await (await send("a")).json()).toEqual({
       status: "queued",
