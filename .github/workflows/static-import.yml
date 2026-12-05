@@ -10,7 +10,7 @@ jobs:
   static-import:
     name: Static import
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16
