@@ -1,6 +1,7 @@
 import { describe } from "vitest";
 import type { Prisma } from "@/generated/prisma-node/client";
 import { bulkUpsert, syncJoinPairs } from "@/static-loader/database-writes";
+import { upsertDepartments } from "@/static-loader/import-lookups";
 import { upsertAdminClasses } from "@/static-loader/import-infrastructure";
 import {
   syncYoungEvents,
@@ -70,6 +71,25 @@ describe("static import write churn", () => {
             ) AS exists`,
           ),
         ).resolves.toEqual([{ exists: false }]);
+      });
+    });
+  });
+
+  it("batches department identities and skips unchanged rows", {
+    tags: ["@StaticImport/Service"],
+  }, async ({ importer, expect }) => {
+    const build = { jwId: 71001, code: "batch-department", nameCn: "测试院系", nameEn: "Department", isCollege: true };
+    const placeholders = [{ code: "unresolved", nameCn: "待定院系" }];
+    await importer.$transaction(async tx => {
+      const first = await upsertDepartments(tx, [build], placeholders);
+      const id = first.get(build.code)!;
+      const before = await tupleId(tx, "Department", `"id" = ${id}`);
+      expect(await upsertDepartments(tx, [{ ...build, nameEn: undefined }], placeholders)).toEqual(first);
+      expect(await tupleId(tx, "Department", `"id" = ${id}`)).toBe(before);
+      expect(await tx.department.count({ where: { code: "unresolved", jwId: null } })).toBe(1);
+      await upsertDepartments(tx, [{ ...build, nameCn: "更名院系" }], []);
+      expect(await tx.department.findUniqueOrThrow({ where: { id }, select: { nameCn: true, nameEn: true } })).toEqual({
+        nameCn: "更名院系", nameEn: "Department",
       });
     });
   });

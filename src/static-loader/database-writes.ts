@@ -15,15 +15,17 @@ type BulkUpsertOptions = {
   updateWhenTrue?: string;
 };
 
-export function chunks<T>(array: T[], size: number): T[][] {
+export function chunks<T>(array: readonly T[], size: number): Iterable<T[]> {
   if (!Number.isSafeInteger(size) || size <= 0) {
     throw new Error("Chunk size must be a positive integer");
   }
-  const result: T[][] = [];
-  for (let index = 0; index < array.length; index += size) {
-    result.push(array.slice(index, index + size));
+  return batches();
+
+  function* batches() {
+    for (let index = 0; index < array.length; index += size) {
+      yield array.slice(index, index + size);
+    }
   }
-  return result;
 }
 
 function assertSqlIdentifier(value: string, description: string): void {

@@ -3,20 +3,20 @@ import { chunks } from "./database-writes";
 import type { YoungEventBuild } from "./young-plan";
 
 const ROLES = ["sponsor", "organizer"] as const;
-type SourceRow = { eventId: number; role: string; sourceId: string };
-type SourceScope = { eventId: number; role: string; ids: string[] };
+type SourceRow = Prisma.YoungEventOrganizationSourceCreateManyInput;
 
 /** Called within the existing import transaction only after the Young freshness gate. */
 export async function syncYoungOrganizationSources(
   tx: Prisma.TransactionClient,
   builds: YoungEventBuild[],
   options: { sourceObservedAt: Date; complete: boolean },
-): Promise<void> {
+): Promise<Map<string, number>> {
   if (!Number.isFinite(options.sourceObservedAt.getTime())) {
     throw new Error(
       "Young organization source observation requires a valid source timestamp",
     );
   }
+  const eventIds = new Map<string, number>();
   const observed = builds.filter((build) =>
     ROLES.some((role) => build.organizationSources?.[role] !== undefined),
   );
@@ -25,9 +25,19 @@ export async function syncYoungOrganizationSources(
       where: { youngId: { in: batch.map((build) => build.youngId) } },
       select: { id: true, youngId: true },
     });
-    const eventIds = new Map(rows.map((row) => [row.youngId, row.id]));
+    for (const row of rows) eventIds.set(row.youngId, row.id);
+    const existing = await tx.youngEventOrganizationSource.findMany({
+      where: { eventId: { in: rows.map((row) => row.id) } },
+      select: {
+        eventId: true,
+        role: true,
+        sourceId: true,
+        sourceObservedAt: true,
+      },
+    });
+    const previous = new Map(existing.map((row) => [sourceKey(row), row]));
+    const completeRoles = new Set<string>();
     const sources: SourceRow[] = [];
-    const completeScopes: SourceScope[] = [];
     for (const build of batch) {
       const eventId = eventIds.get(build.youngId);
       if (eventId === undefined) {
@@ -39,41 +49,60 @@ export async function syncYoungOrganizationSources(
         const observation = build.organizationSources?.[role];
         if (observation === undefined) continue;
         const ids = [...new Set(observation.ids)];
-        for (const sourceId of ids) sources.push({ eventId, role, sourceId });
+        const key = { eventId, role };
         if (options.complete && observation.complete) {
-          completeScopes.push({ eventId, role, ids });
+          completeRoles.add(`${eventId}:${role}`);
+        }
+        for (const sourceId of ids) {
+          sources.push({
+            ...key,
+            sourceId,
+            sourceObservedAt: options.sourceObservedAt,
+          });
         }
       }
     }
-    for (const sourceBatch of chunks(sources, 500)) {
-      const params: Array<number | string | Date> = [];
-      const values = sourceBatch.map(({ eventId, role, sourceId }) => {
-        const base = params.length;
-        params.push(eventId, role, sourceId, options.sourceObservedAt);
-        return `($${base + 1}::int,$${base + 2}::text,$${base + 3}::text,$${base + 4}::timestamp)`;
-      });
-      await tx.$executeRawUnsafe(
-        `INSERT INTO "YoungEventOrganizationSource" ("eventId", "role", "sourceId", "sourceObservedAt")
-         VALUES ${values.join(",")}
-         ON CONFLICT ("eventId", "role", "sourceId") DO UPDATE
-           SET "sourceObservedAt" = EXCLUDED."sourceObservedAt"
-         WHERE "YoungEventOrganizationSource"."sourceObservedAt" IS DISTINCT FROM EXCLUDED."sourceObservedAt"`,
-        ...params,
-      );
+
+    const missing: SourceRow[] = [];
+    const refresh: Prisma.YoungEventOrganizationSourceWhereInput[] = [];
+    for (const source of sources) {
+      const row = previous.get(sourceKey(source));
+      if (!row) missing.push(source);
+      else {
+        previous.delete(sourceKey(source));
+        if (
+          row.sourceObservedAt.getTime() !== options.sourceObservedAt.getTime()
+        ) {
+          refresh.push({
+            eventId: row.eventId,
+            role: row.role,
+            sourceId: row.sourceId,
+          });
+        }
+      }
     }
-    for (const scopeBatch of chunks(completeScopes, 500)) {
-      // Each row contains its own event/role/member set. Independent IN lists
-      // would create a cross product and could remove another event's members.
-      await tx.$executeRawUnsafe(
-        `DELETE FROM "YoungEventOrganizationSource" AS target
-         USING jsonb_to_recordset($1::jsonb) AS desired("eventId" int, role text, ids jsonb)
-         WHERE target."eventId" = desired."eventId" AND target.role = desired.role
-           AND NOT EXISTS (
-             SELECT 1 FROM jsonb_array_elements_text(desired.ids) AS keep("sourceId")
-             WHERE keep."sourceId" = target."sourceId"
-           )`,
-        JSON.stringify(scopeBatch),
-      );
+    for (const data of chunks(missing, 500)) {
+      await tx.youngEventOrganizationSource.createMany({
+        data,
+        skipDuplicates: true,
+      });
+    }
+    for (const OR of chunks(refresh, 250)) {
+      await tx.youngEventOrganizationSource.updateMany({
+        where: { OR },
+        data: { sourceObservedAt: options.sourceObservedAt },
+      });
+    }
+    const stale = [...previous.values()]
+      .filter((row) => completeRoles.has(`${row.eventId}:${row.role}`))
+      .map(({ eventId, role, sourceId }) => ({ eventId, role, sourceId }));
+    for (const OR of chunks(stale, 250)) {
+      await tx.youngEventOrganizationSource.deleteMany({ where: { OR } });
     }
   }
+  return eventIds;
+}
+
+function sourceKey(row: { eventId: number; role: string; sourceId: string }) {
+  return `${row.eventId}:${row.role}:${row.sourceId}`;
 }

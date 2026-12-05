@@ -62,52 +62,101 @@ export async function syncYoungOrganizations(
   tx: Prisma.TransactionClient,
   builds: YoungEventBuild[],
   names: NameObservation[],
+  eventIds: ReadonlyMap<string, number>,
 ): Promise<void> {
-  const roles = builds.flatMap((build) =>
-    ROLES.flatMap((role) => {
-      const source = build.organizationSources?.[role];
-      return source?.complete
-        ? [{ youngId: build.youngId, role, ids: source.ids }]
-        : [];
-    }),
-  );
+  const namesById = new Map(names.map((row) => [row.sourceId, row]));
   if (builds.length > 0) {
-    // Project the authoritative observations, including edges recorded by an
-    // older worker during the schema rollout.
-    await tx.$executeRaw`
-      INSERT INTO "YoungOrganization" ("sourceId")
-      SELECT DISTINCT "sourceId" FROM "YoungEventOrganizationSource"
-      ON CONFLICT DO NOTHING
-    `;
-    await tx.$executeRaw`
-      INSERT INTO "YoungEventOrganizationMember" ("eventId", "role", "organizationSourceId")
-      SELECT "eventId", "role", "sourceId" FROM "YoungEventOrganizationSource"
-      ON CONFLICT DO NOTHING
-    `;
+    // Include observations left by an older worker during schema rollout.
+    // Composite-key pagination bounds memory even when history grows.
+    let cursor:
+      | Prisma.YoungEventOrganizationSourceEventIdRoleSourceIdCompoundUniqueInput
+      | undefined;
+    for (;;) {
+      const rows = await tx.youngEventOrganizationSource.findMany({
+        select: { eventId: true, role: true, sourceId: true },
+        orderBy: [{ eventId: "asc" }, { role: "asc" }, { sourceId: "asc" }],
+        take: 1000,
+        ...(cursor
+          ? { cursor: { eventId_role_sourceId: cursor }, skip: 1 }
+          : {}),
+      });
+      if (!rows.length) break;
+      await tx.youngOrganization.createMany({
+        data: [...new Set(rows.map((row) => row.sourceId))].map((sourceId) => {
+          const evidence = namesById.get(sourceId);
+          return evidence
+            ? {
+                sourceId,
+                name: evidence.name,
+                nameObservedAt: evidence.observedAt,
+                nameSourceSha256: evidence.sha256,
+              }
+            : { sourceId };
+        }),
+        skipDuplicates: true,
+      });
+      await tx.youngEventOrganizationMember.createMany({
+        data: rows.map((row) => ({
+          eventId: row.eventId,
+          role: row.role,
+          organizationSourceId: row.sourceId,
+        })),
+        skipDuplicates: true,
+      });
+      cursor = rows[rows.length - 1];
+    }
   }
 
-  for (const batch of chunks(roles, 500)) {
-    await tx.$executeRaw`
-      DELETE FROM "YoungEventOrganizationMember" AS member
-      USING jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
-        AS desired("youngId" text, role text, ids jsonb),
-        "YoungEvent" AS e
-      WHERE e."youngId" = desired."youngId"
-        AND member."eventId" = e.id AND member.role = desired.role
-        AND NOT (desired.ids ? member."organizationSourceId")
-    `;
+  for (const batch of chunks(builds, 500)) {
+    const OR: Prisma.YoungEventOrganizationMemberWhereInput[] = [];
+    for (const build of batch) {
+      for (const role of ROLES) {
+        const source = build.organizationSources?.[role];
+        if (!source?.complete) continue;
+        const eventId = eventIds.get(build.youngId);
+        if (eventId === undefined)
+          throw new Error(
+            "Missing imported Young event for organization membership",
+          );
+        OR.push({
+          eventId,
+          role,
+          ...(source.ids.length
+            ? { organizationSourceId: { notIn: source.ids } }
+            : {}),
+        });
+      }
+    }
+    if (OR.length)
+      await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
   }
 
   for (const batch of chunks(names, 500)) {
-    await tx.$executeRaw`
-      UPDATE "YoungOrganization" AS organization
-      SET name = source.name, "nameObservedAt" = source."observedAt" AT TIME ZONE 'UTC',
-          "nameSourceSha256" = source.sha256
-      FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
-        AS source("sourceId" text, name text, "observedAt" timestamptz, sha256 text)
-      WHERE organization."sourceId" = source."sourceId"
-        AND (organization."nameObservedAt" IS NULL
-          OR organization."nameObservedAt" < (source."observedAt" AT TIME ZONE 'UTC'))
-    `;
+    const rows = await tx.youngOrganization.findMany({
+      where: { sourceId: { in: batch.map((row) => row.sourceId) } },
+      select: { sourceId: true, nameObservedAt: true },
+    });
+    const previous = new Map(
+      rows.map((row) => [row.sourceId, row.nameObservedAt]),
+    );
+    for (const row of batch) {
+      if (!previous.has(row.sourceId)) continue;
+      const observedAt = previous.get(row.sourceId);
+      if (observedAt && observedAt >= row.observedAt) continue;
+      await tx.youngOrganization.updateMany({
+        where: {
+          sourceId: row.sourceId,
+          OR: [
+            { nameObservedAt: null },
+            { nameObservedAt: { lt: row.observedAt } },
+          ],
+        },
+        data: {
+          name: row.name,
+          nameObservedAt: row.observedAt,
+          nameSourceSha256: row.sha256,
+        },
+      });
+    }
   }
 }

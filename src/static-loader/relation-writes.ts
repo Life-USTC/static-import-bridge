@@ -38,29 +38,37 @@ export async function writeSectionTeachers(
     resolved.map((pair) => ({ a: pair.sectionId, b: pair.teacherId })),
   );
 
-  const now = new Date();
-  for (const chunk of chunks(resolved, 1000)) {
-    const tuples = chunk
-      .map((pair) => `(${pair.sectionId},${pair.teacherId})`)
-      .join(",");
-    await tx.$executeRawUnsafe(
-      `UPDATE "SectionTeacher" SET "retiredAt" = NULL, "updatedAt" = $1 WHERE ("sectionId","teacherId") IN (${tuples}) AND "retiredAt" IS NOT NULL`,
-      now,
-    );
+  const desired = new Map(
+    resolved.map((row) => [`${row.sectionId}:${row.teacherId}`, row]),
+  );
+  const retire: number[] = [];
+  const reactivate: number[] = [];
+  for (const ids of chunks(sectionDbIds, 1000)) {
+    const existing = await tx.sectionTeacher.findMany({
+      where: { sectionId: { in: ids } },
+      select: { id: true, sectionId: true, teacherId: true, retiredAt: true },
+    });
+    for (const row of existing) {
+      const active = desired.delete(`${row.sectionId}:${row.teacherId}`);
+      if (active && row.retiredAt !== null) reactivate.push(row.id);
+      if (!active && row.retiredAt === null) retire.push(row.id);
+    }
   }
-  for (const chunk of chunks(resolved, 1000)) {
-    await tx.sectionTeacher.createMany({
-      data: chunk.map((pair) => ({ ...pair, retiredAt: null })),
-      skipDuplicates: true,
+  const now = new Date();
+  for (const ids of chunks(reactivate, 1000)) {
+    await tx.sectionTeacher.updateMany({
+      where: { id: { in: ids } },
+      data: { retiredAt: null },
     });
   }
-  for (const sectionChunk of chunks(sectionDbIds, 1000)) {
-    const sectionIds = sectionChunk.join(",");
-    await tx.$executeRawUnsafe(
-      `UPDATE "SectionTeacher" SET "retiredAt" = $1, "updatedAt" = $2 WHERE "sectionId" IN (${sectionIds}) AND "retiredAt" IS NULL AND ("sectionId","teacherId") NOT IN (SELECT "A","B" FROM "_SectionTeachers" WHERE "A" IN (${sectionIds}))`,
-      now,
-      now,
-    );
+  for (const ids of chunks(retire, 1000)) {
+    await tx.sectionTeacher.updateMany({
+      where: { id: { in: ids } },
+      data: { retiredAt: now },
+    });
+  }
+  for (const data of chunks([...desired.values()], 1000)) {
+    await tx.sectionTeacher.createMany({ data, skipDuplicates: true });
   }
 }
 
