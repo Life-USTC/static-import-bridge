@@ -14,7 +14,7 @@ import {
   upsertOfficialProfiles,
 } from "./catalog-profiles";
 import { loadRelatedCatalog, replaceRelatedCatalog } from "./catalog-related";
-import { deleteMissingSnapshotRows } from "./database-writes";
+import { chunks, deleteMissingSnapshotRows } from "./database-writes";
 import { collectCodeOnlyDepartmentPlaceholders } from "./department-placeholder";
 import {
   upsertCourses,
@@ -170,19 +170,27 @@ async function importSnapshot(
   const teacherAssignments: TeacherAssignmentBuild[] = [];
   const adminClassSectionPairs: AdminClassSectionPair[] = [];
 
+  const { campuses, roomTypes, buildings, rooms, adminClasses } =
+    loadScheduleInfrastructure(snapshot);
+
+  snapshot.clearCachedRows();
+  Bun.gc(true);
   const semesters = loadSemesters(snapshot);
   const departments = loadDepartments(snapshot);
 
   const { courses, courseJwIdByParentId } = loadCourses(snapshot);
   const catalogLookups = loadCatalogLookups(snapshot);
 
+  snapshot.clearCachedRows([
+    "catalog_teach_lesson_list_for_teach_courseCategory", "catalog_teach_lesson_list_for_teach_courseClassify",
+    "catalog_teach_lesson_list_for_teach_courseGradation", "catalog_teach_lesson_list_for_teach_courseType",
+    "catalog_teach_lesson_list_for_teach_education", "catalog_teach_lesson_list_for_teach_classType",
+  ]);
+
   const { teacherTitles, teacherLessonTypes, examBatches } =
     loadScheduleLookups(snapshot);
 
   const { teachers, catalogTeacherJwIdBySectionName } = loadTeachers(snapshot);
-
-  const { campuses, roomTypes, buildings, rooms, adminClasses } =
-    loadScheduleInfrastructure(snapshot);
 
   const sections = loadSections(
     snapshot,
@@ -240,6 +248,7 @@ async function importSnapshot(
   // Release normalized row graphs before allocating the next import phase.
   Bun.gc(true);
   const officialProfiles = loadCatalogProfiles(snapshot);
+  Bun.gc(true);
   const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
   const officialProfileCount =
     officialProfiles.courses.length +
@@ -494,16 +503,12 @@ async function importSnapshot(
       adminClassMap,
     );
 
-    await step(
-      writeSchedules,
-      tx,
-      schedules,
-      sectionMap,
-      scheduleGroupMap,
-      roomMap,
-      teacherMap,
-      sectionDbIds,
-    );
+    await step(async function syncSchedules() {
+      for (const batch of chunks([...sectionMap], 500)) {
+        await writeSchedules(tx, batch.flatMap(([id]) => schedules.rows(id)),
+          sectionMap, scheduleGroupMap, roomMap, teacherMap, batch.map(([, id]) => id));
+      }
+    });
     const examMap = await step(
       upsertExams,
       tx,

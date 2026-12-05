@@ -1,23 +1,25 @@
 import { expect, test } from "bun:test";
-import { compactProfile } from "../src/static-loader/compact-profile";
+import { ProfileStore } from "../src/static-loader/compact-profile";
 import { loadCatalogProfiles } from "../src/static-loader/catalog-profiles";
+
+const store = new ProfileStore();
 
 test("retained documents preserve text, property order and JSON serialization", () => {
   const payloadJson = JSON.stringify({ description: "课程详情 🧪\n".repeat(4096) });
   const original = { jwId: 1, code: "TEST", payloadJson, semesterJwId: 12 };
   const expected = JSON.stringify(original);
-  const compact = compactProfile(original);
+  const compact = store.retain(original);
   expect(compact.payloadJson).toBe(payloadJson);
   expect(compact.payloadJson).toBe(payloadJson);
   expect(JSON.stringify(compact)).toBe(expected);
   expect(JSON.stringify({ ...compact })).toBe(expected);
   expect(Object.getOwnPropertyDescriptor(compact, "payloadJson")?.get).toBeDefined();
-  expect(JSON.stringify(compactProfile(compact))).toBe(expected);
+  expect(JSON.stringify(store.retain(compact))).toBe(expected);
 });
 
 test("small documents remain ordinary string properties", () => {
   const profile = { payloadJson: "{}" };
-  expect(compactProfile(profile)).toBe(profile);
+  expect(store.retain(profile)).toBe(profile);
   expect(Object.getOwnPropertyDescriptor(profile, "payloadJson")?.value).toBe("{}");
 });
 

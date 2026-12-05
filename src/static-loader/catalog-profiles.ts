@@ -1,5 +1,5 @@
 import type { CourseBuild } from "./mappers";
-import { compactProfile } from "./compact-profile";
+import { ProfileStore } from "./compact-profile";
 import type { Snapshot } from "./snapshot";
 import { asString, type SnapshotRow } from "./snapshot-values";
 
@@ -100,6 +100,7 @@ function readProfiles<T extends Profile>(
   mapper: (row: SnapshotRow) => T | undefined,
   identityKey: (profile: T) => string,
 ) {
+  const store = new ProfileStore();
   const combined = new Map<number, T>();
   const owners = new Map<string, number>();
   const blockedIds = new Set<number>();
@@ -166,7 +167,7 @@ function readProfiles<T extends Profile>(
             payload_json: JSON.stringify(supplement(preferred, payload)),
           })
         : profile;
-      combined.set(profile.jwId, compactProfile(merged ?? known ?? profile));
+      combined.set(profile.jwId, store.retain(merged ?? known ?? profile));
       owners.set(key, profile.jwId);
     }
   }

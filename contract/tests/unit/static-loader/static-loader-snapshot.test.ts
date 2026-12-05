@@ -16,6 +16,7 @@ const { allMock, closeMock, queryMock } = vi.hoisted(() => {
 
 vi.mock("bun:sqlite", () => ({
   Database: class {
+    run() {}
     close = closeMock;
     query = queryMock;
   },

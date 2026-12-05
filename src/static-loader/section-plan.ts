@@ -206,42 +206,42 @@ export function loadScheduleData(
   const schedules = new SchedulePlan();
   let currentLesson: number | undefined;
   for (const row of snapshot.iterateSchedulesByLesson()) {
-      const sectionJwId = asInt(row.lessonId);
-      if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
-      if (sectionJwId !== currentLesson) {
-        if (currentLesson !== undefined) schedules.addSection(currentLesson, schedulesByKey);
-        schedulesByKey.clear();
-        currentLesson = sectionJwId;
-      }
-      if (asInt(row.scheduleGroupId) == null) {
-        throw new Error(
-          `Schedule for Section jwId ${sectionJwId} is missing scheduleGroupId`,
-        );
-      }
-      const roomJwId =
-        asInt(row.nestedRoomId) ??
-        asInt(row.roomId);
-      const key = scheduleKey(row, roomJwId);
-      const personId = asInt(row.personId);
-      const teacherJwId =
-        asInt(row.teacherId) ??
-        (personId == null
-          ? undefined
-          : teacherJwIdBySectionPerson.get(`${sectionJwId}:${personId}`));
-      if (personId != null && teacherJwId == null) {
-        throw new Error(
-          `Schedule for section jwId ${sectionJwId} personId ${personId} did not resolve to a teacherId`,
-        );
-      }
-      if (teacherJwId != null) {
-        addScheduleTeacherPair(sectionJwId, teacherJwId);
-      }
-      const existing = schedulesByKey.get(key);
-      if (existing == null) {
-        schedulesByKey.set(key, mapSchedule(row, teacherJwId, roomJwId));
-      } else {
-        mergeSchedule(existing, row, teacherJwId, roomJwId);
-      }
+    const sectionJwId = asInt(row.lessonId);
+    if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
+    if (sectionJwId !== currentLesson) {
+      if (currentLesson !== undefined) schedules.addSection(currentLesson, schedulesByKey);
+      schedulesByKey.clear();
+      currentLesson = sectionJwId;
+    }
+    if (asInt(row.scheduleGroupId) == null) {
+      throw new Error(
+        `Schedule for Section jwId ${sectionJwId} is missing scheduleGroupId`,
+      );
+    }
+    const roomJwId =
+      asInt(row.nestedRoomId) ??
+      asInt(row.roomId);
+    const key = scheduleKey(row, roomJwId);
+    const personId = asInt(row.personId);
+    const teacherJwId =
+      asInt(row.teacherId) ??
+      (personId == null
+        ? undefined
+        : teacherJwIdBySectionPerson.get(`${sectionJwId}:${personId}`));
+    if (personId != null && teacherJwId == null) {
+      throw new Error(
+        `Schedule for section jwId ${sectionJwId} personId ${personId} did not resolve to a teacherId`,
+      );
+    }
+    if (teacherJwId != null) {
+      addScheduleTeacherPair(sectionJwId, teacherJwId);
+    }
+    const existing = schedulesByKey.get(key);
+    if (existing == null) {
+      schedulesByKey.set(key, mapSchedule(row, teacherJwId, roomJwId));
+    } else {
+      mergeSchedule(existing, row, teacherJwId, roomJwId);
+    }
   }
   if (currentLesson !== undefined) schedules.addSection(currentLesson, schedulesByKey);
 

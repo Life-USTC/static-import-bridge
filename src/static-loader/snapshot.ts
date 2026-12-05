@@ -77,58 +77,64 @@ export class Snapshot {
     return row.count;
   }
 
-  /** Keep large normalized tables bounded to one semester while joining children. */
-  *iterateSemesterTables(
-    tableNames: readonly string[],
-  ): Generator<Map<string, SnapshotRow[]>> {
-    const cursors = tableNames.map((tableName) => {
-      assertIdentifier(tableName, "table");
-      const iterator = this.db
-        .query(
-          `SELECT * FROM "${tableName}" ORDER BY CAST(semester_id AS INTEGER), store_id`,
-        )
-        .iterate() as IterableIterator<SnapshotRow>;
-      return { tableName, iterator, next: iterator.next() };
-    });
-    try {
-      while (cursors.some((cursor) => !cursor.next.done)) {
-        const semester = Math.min(
-          ...cursors
-            .filter((cursor) => !cursor.next.done)
-            .map((cursor) => asInt(cursor.next.value?.semester_id) ?? 0),
-        );
-        const tables = new Map<string, SnapshotRow[]>();
-        for (const cursor of cursors) {
-          const rows: SnapshotRow[] = [];
-          while (
-            !cursor.next.done &&
-            (asInt(cursor.next.value.semester_id) ?? 0) === semester
-          ) {
-            rows.push(cursor.next.value);
-            cursor.next = cursor.iterator.next();
-          }
-          tables.set(cursor.tableName, rows);
-        }
-        yield tables;
-      }
-    } finally {
-      for (const cursor of cursors) cursor.iterator.return?.();
+  /** Object children often use their parent's primary key. Verify this on
+   * each snapshot before using the direct lookup. Older layouts can contain
+   * multiple children, where the lowest store_id wins within the semester. */
+  private firstRoomChild(table: string, alias: string, parent: string) {
+    const sameTerm = `COALESCE(CAST(${alias}.semester_id AS INTEGER), 0) =
+      COALESCE(CAST(${parent}.semester_id AS INTEGER), 0)`;
+    const differentKey = this.db.query(
+      `SELECT 1 FROM "${table}" WHERE store_id IS NOT parent_store_id LIMIT 1`,
+    ).get();
+    if (!differentKey)
+      return `LEFT JOIN "${table}" ${alias} ON ${alias}.store_id = ${parent}.store_id AND ${sameTerm}`;
+    return `LEFT JOIN (
+        SELECT parent_store_id, COALESCE(CAST(semester_id AS INTEGER), 0) AS term, MIN(store_id) AS id
+        FROM "${table}" GROUP BY parent_store_id, COALESCE(CAST(semester_id AS INTEGER), 0)
+      ) k${alias} ON k${alias}.parent_store_id = ${parent}.store_id
+        AND k${alias}.term = COALESCE(CAST(${parent}.semester_id AS INTEGER), 0)
+      LEFT JOIN "${table}" ${alias} ON ${alias}.store_id = k${alias}.id`;
+  }
+
+  *iterateRoomHierarchy() {
+    const base = "jw_ws_schedule_table_datum_result_scheduleList_room";
+    // Snapshot v6 can omit optional upstream fields. Keep the projected
+    // business fields and discard fetch IDs and positions before DISTINCT.
+    const groups = [
+      ["r", base, ["id", "nameZh", "nameEn", "code", "floor", "virtual", "seatsForLesson", "remark", "seats"]],
+      ["b", base + "_building", ["id", "nameZh", "nameEn", "code"]],
+      ["c", base + "_building_campus", ["id", "nameZh", "nameEn", "code"]],
+      ["t", base + "_roomType", ["id", "nameZh", "nameEn", "code"]],
+    ] as const;
+    const projected = groups.map(([alias, table, fields]) => {
+      const columns = this.db.query("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[];
+      return fields.filter(field => columns.some(c => c.name === field))
+        .map(field => `${alias}."${field}" AS "${alias}_${field}"`);
+    }).flat();
+    const sql = `SELECT DISTINCT ${["COALESCE(CAST(r.semester_id AS INTEGER), 0) AS semester", ...projected].join(", ")}
+      FROM "${base}" r
+      ${this.firstRoomChild(base + "_building", "b", "r")}
+      ${this.firstRoomChild(base + "_building_campus", "c", "b")}
+      ${this.firstRoomChild(base + "_roomType", "t", "r")}
+      WHERE r.store_id IS NOT NULL`;
+    for (const row of this.db.query(sql).iterate() as Iterable<SnapshotRow>) {
+      const [room, building, campus, roomType] = groups.map(([alias, , fields]) =>
+        Object.fromEntries(fields.map(field => [field, row[alias + "_" + field]])));
+      yield { semester: Number(row.semester), room, building, campus, roomType };
     }
   }
 
   *iterateSchedulesByLesson(): Generator<SnapshotRow> {
-    // A grouped subquery keeps the first room per parent, as firstChild did.
-    // Ordering by lesson bounds the mapper to one section, even when a lesson
-    // appears in several semester chunks. Preserve source order within it.
     const table = "jw_ws_schedule_table_datum_result_scheduleList";
     const room = table + "_room";
-    const hasRoomId = this.db.query(`SELECT 1 FROM pragma_table_info(?) WHERE name='id'`).get(room);
-    const sql = `SELECT s.*, r.roomId AS nestedRoomId FROM "${table}" s
-      LEFT JOIN (
-        SELECT parent_store_id, CAST(semester_id AS INTEGER) AS term,
-               ${hasRoomId ? "id" : "NULL"} AS roomId, MIN(store_id) AS firstStoreId
-        FROM "${room}" GROUP BY parent_store_id, CAST(semester_id AS INTEGER)
-      ) r ON r.parent_store_id = s.store_id AND r.term = CAST(s.semester_id AS INTEGER)
+    const hasColumn = (name: string, field: string) => this.db.query(
+      "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+    ).get(name, field);
+    if (!hasColumn(table, "lessonId")) return;
+    // Preserve the historical source order within each lesson, including
+    // duplicates delivered under different semester contexts.
+    const sql = `SELECT s.*, ${hasColumn(room, "id") ? "r.id" : "NULL"} AS nestedRoomId
+      FROM "${table}" s ${this.firstRoomChild(room, "r", "s")}
       ORDER BY CAST(s.lessonId AS INTEGER), CAST(s.semester_id AS INTEGER), s.store_id`;
     yield* this.db.query(sql).iterate() as Iterable<SnapshotRow>;
   }

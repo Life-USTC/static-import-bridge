@@ -1,7 +1,6 @@
 import type { Prisma } from "../generated/prisma-node/client";
 import { bulkUpdate, type ColumnValue, chunks } from "./database-writes";
 import { type ScheduleBuild, scheduleKey } from "./mappers";
-import type { SchedulePlan } from "./schedule-plan";
 import { requiredId } from "./required-id";
 
 const SCHEDULE_COLUMNS = [
@@ -50,29 +49,6 @@ type ResolvedSchedule = ScheduleValues & {
 };
 
 export async function writeSchedules(
-  tx: Prisma.TransactionClient,
-  schedules: SchedulePlan,
-  sectionMap: Map<number, number>,
-  scheduleGroupMap: Map<number, number>,
-  roomMap: Map<number, number>,
-  teacherMap: Map<number, number>,
-  sectionDbIds: number[],
-): Promise<void> {
-  const sourceIds = new Map(Array.from(sectionMap, ([jwId, id]) => [id, jwId]));
-  for (const scopeIds of chunks(sectionDbIds, 500)) {
-    await writeScheduleBatch(
-      tx,
-      scopeIds.flatMap(id => schedules.rows(sourceIds.get(id)!)),
-      sectionMap,
-      scheduleGroupMap,
-      roomMap,
-      teacherMap,
-      scopeIds,
-    );
-  }
-}
-
-async function writeScheduleBatch(
   tx: Prisma.TransactionClient,
   builds: ScheduleBuild[],
   sectionMap: Map<number, number>,
