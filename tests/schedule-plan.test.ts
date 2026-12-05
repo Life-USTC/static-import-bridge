@@ -21,6 +21,8 @@ test("packed sections survive oversized documents and release consumed rows", ()
   expect(plan.lines(1)).toEqual([JSON.stringify(row)]);
   expect(plan.takeRows(1)).toEqual([row]);
   expect(plan.takeRows(1)).toEqual([]);
+  plan.keepSections(new Set([99, 100]));
+  expect(plan.lines(2)).toEqual([]);
   expect(plan.takeRows(99)[0].customPlace).toBe("教室 99");
   expect(plan.count).toBe(100);
 });

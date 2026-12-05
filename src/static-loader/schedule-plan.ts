@@ -25,6 +25,12 @@ export class SchedulePlan {
     if (this.sections.size % 4096 === 0) Bun.gc(true);
   }
 
+  keepSections(ids: ReadonlySet<number>): void {
+    for (const id of this.sections.keys()) {
+      if (!ids.has(id)) this.sections.delete(id);
+    }
+  }
+
   lines(id: number): string[] {
     const bytes = this.sections.get(id);
     return bytes
