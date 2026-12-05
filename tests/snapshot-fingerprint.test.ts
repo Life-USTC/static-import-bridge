@@ -24,7 +24,6 @@ test("reuses unchanged input tables and detects edits with the same row count", 
         const old = new Snapshot(oldPath);
         try {
           const inputs = ["lessons", "optional"];
-          next.fingerprint(["lessons"]);
           const digest = next.fingerprint(inputs);
           return digest !== undefined && old.fingerprint(inputs) === digest;
         } finally {

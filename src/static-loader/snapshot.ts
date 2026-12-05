@@ -15,7 +15,6 @@ export {
 
 export class Snapshot {
   readonly readTables = new Set<string>();
-  private readonly tableFingerprints = new Map<string, string>();
   private readonly db: Database;
   private readonly rowsByTable = new Map<string, SnapshotRow[]>();
   private readonly rowsByParent = new Map<string, Map<number, SnapshotRow[]>>();
@@ -64,75 +63,61 @@ export class Snapshot {
       const schema = this.db.query(
         "SELECT type, rootpage, sql FROM sqlite_schema WHERE name=?",
       );
-      const { page_size: pageSize } = this.db
-        .query("PRAGMA page_size")
-        .get() as { page_size: number };
-      hash.update(
-        JSON.stringify([pageSize, this.db.query("PRAGMA encoding").get()]),
-      );
       const tables = [...new Set(names)].sort();
-      const pending = new Map<string, ReturnType<typeof createHash>>();
       for (const name of tables) {
-        if (this.tableFingerprints.has(name)) continue;
         const row = schema.get(name) as {
           type: string;
           rootpage: number;
           sql: string;
         } | null;
         if (row && (row.type !== "table" || !row.rootpage)) return;
-        pending.set(
-          name,
-          createHash("sha256").update(JSON.stringify([name, row])),
-        );
+        hash.update(JSON.stringify([name, row]));
       }
-      if (pending.size) {
-        const pages = this.db.query(
-          `SELECT name, pageno FROM main.dbstat('main') WHERE name IN (${[...pending].map(() => "?").join(",")}) ORDER BY pageno`,
-        );
-        const buffer = Buffer.allocUnsafe(1024 * 1024);
-        let loadedAt = -1,
-          loaded = 0,
-          first = 0,
-          last = 0;
-        let current: ReturnType<typeof createHash> | undefined;
-        const flush = () => {
-          if (!current || !first) return;
-          current.update(JSON.stringify([first, last]));
-          let offset = (first - 1) * pageSize;
-          const end = last * pageSize;
-          while (offset < end) {
-            if (offset < loadedAt || offset >= loadedAt + loaded) {
-              loadedAt = offset;
-              loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
-              if (!loaded) throw new Error("Incomplete SQLite page");
-            }
-            const size = Math.min(end - offset, loadedAt + loaded - offset);
-            current.update(
-              buffer.subarray(offset - loadedAt, offset - loadedAt + size),
-            );
-            offset += size;
+      const { page_size: pageSize } = this.db
+        .query("PRAGMA page_size")
+        .get() as { page_size: number };
+      hash.update(
+        JSON.stringify([pageSize, this.db.query("PRAGMA encoding").get()]),
+      );
+      const pages = this.db.query(
+        `SELECT pageno FROM main.dbstat('main') WHERE name IN (${tables.map(() => "?").join(",")}) ORDER BY pageno`,
+      );
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      let loadedAt = -1,
+        loaded = 0,
+        first = 0,
+        last = 0;
+      const flush = () => {
+        if (!first) return;
+        hash.update(JSON.stringify([first, last]));
+        let offset = (first - 1) * pageSize;
+        const end = last * pageSize;
+        while (offset < end) {
+          if (offset < loadedAt || offset >= loadedAt + loaded) {
+            loadedAt = offset;
+            loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
+            if (!loaded) throw new Error("Incomplete SQLite page");
           }
-        };
-        for (const { name, pageno } of pages.iterate(
-          ...pending.keys(),
-        ) as Iterable<{ name: string; pageno: number }>) {
-          const next = pending.get(name)!;
-          if (next !== current || pageno !== last + 1 || !first) {
-            flush();
-            current = next;
-            first = pageno;
-          }
-          last = pageno;
+          const size = Math.min(end - offset, loadedAt + loaded - offset);
+          hash.update(
+            buffer.subarray(offset - loadedAt, offset - loadedAt + size),
+          );
+          offset += size;
         }
-        flush();
-        for (const [name, digest] of pending)
-          this.tableFingerprints.set(name, digest.digest("hex"));
+      };
+      for (const { pageno } of pages.iterate(...tables) as Iterable<{
+        pageno: number;
+      }>) {
+        if (pageno !== last + 1 || !first) {
+          flush();
+          first = pageno;
+        }
+        last = pageno;
       }
-      for (const name of tables)
-        hash.update(JSON.stringify([name, this.tableFingerprints.get(name)]));
+      flush();
       return hash.digest("hex");
     } catch {
-      // Unsupported SQLite builds and layouts take the normal mapping path.
+      // An unsupported SQLite build or layout takes the normal mapping path.
       return undefined;
     } finally {
       closeSync(file);

@@ -69,8 +69,7 @@ with TemporaryDirectory() as tmp:
    try:values.append((time.time()*1000,int(pathlib.Path("/proc/"+str(pid)+"/status").read_text().split("VmRSS:")[1].split()[0])))
    except (FileNotFoundError,IndexError):pass
    stop.wait(.05)
- def phase_report(queue,start,samples):
-  end=time.time()*1000
+ def phase_report(queue,start,samples,end):
   phases=[(start,"delivery")]
   for l in (queue/"bench-phase").read_text().splitlines():
    t,k=l.split()
@@ -101,23 +100,23 @@ with TemporaryDirectory() as tmp:
     begin=time.time()*1000;start=time.monotonic()
     db.execute("INSERT INTO deliveries(id,manifest_url,snapshot_sha256,generated_at,status,created_at,updated_at) VALUES(?,?,?,?,'pending',1,1)",(str(i),origin+"/snapshot-manifest.json",manifest["snapshot"]["sha256"],manifest["generatedAt"]));db.commit()
     if not i:
-     subprocess.run(["docker","run","-d","--name",name,"--network","host","-v",str(loader)+":/app/src/static-loader:ro","--memory","2500m","--memory-swap","2500m","-v",str(queue)+":/data","-e","SQLITE_TMPDIR=/data","-e","DATABASE_URL="+os.environ["IMPORTER_DATABASE_URL"].rsplit("/",1)[0]+"/perf_"+variant,"-e","STATIC_SNAPSHOT_MANIFEST_URL="+origin+"/snapshot-manifest.json","-e","APP_PUBLIC_ORIGIN="+origin,"-e","EDGE_CACHE_PURGE_SECRET=fixture","life-ustc-static-import:ci"],check=True)
+     subprocess.run(["docker","run","-d","--name",name,"--network","host","-v",str(loader)+":/app/src/static-loader:ro","--cpus","1","--memory","2500m","--memory-swap","2500m","-v",str(queue)+":/data","-e","SQLITE_TMPDIR=/data","-e","DATABASE_URL="+os.environ["IMPORTER_DATABASE_URL"].rsplit("/",1)[0]+"/perf_"+variant,"-e","STATIC_SNAPSHOT_MANIFEST_URL="+origin+"/snapshot-manifest.json","-e","APP_PUBLIC_ORIGIN="+origin,"-e","EDGE_CACHE_PURGE_SECRET=fixture","life-ustc-static-import:ci"],check=True)
     pid=int(subprocess.check_output(["docker","inspect","-f","{{.State.Pid}}",name]))
     samples=[];stop=threading.Event();sampler=threading.Thread(target=sample,args=(pid,samples,stop),daemon=True);sampler.start()
     end=time.monotonic()+2700
     while time.monotonic()<end:
-     status,error,report=db.execute("SELECT status,last_error,report_json FROM deliveries WHERE id=?",(str(i),)).fetchone()
+     status,error,report,finished=db.execute("SELECT status,last_error,report_json,updated_at FROM deliveries WHERE id=?",(str(i),)).fetchone()
      if status=="succeeded":break
      if error or subprocess.check_output(["docker","inspect","-f","{{.State.Running}}",name],text=True).strip()!="true":raise RuntimeError(str((status,error)))
-     time.sleep(2)
+     time.sleep(.1)
     else: raise TimeoutError()
-    stop.set();sampler.join();phase_report(queue,begin,samples)
+    stop.set();sampler.join();phase_report(queue,begin,samples,finished*1000)
     parsed=json.loads(report);assert parsed["outcome"]=="committed"
     reports[variant,i]=[parsed.get(k) for k in ("snapshot","sourceAvailability","plannedRecordCounts","databaseRecordCounts","reconciliation")]
     if variant=="after":assert reports["before",i]==reports["after",i],("report mismatch",i)
     rss=subprocess.check_output(["docker","exec",name,"sh","-c","grep -E 'VmRSS|VmHWM' /proc/1/status"],text=True)
     cpu=int(subprocess.check_output(["docker","exec",name,"sh","-c","awk '/usage_usec/ {print $2}' /sys/fs/cgroup/cpu.stat"],text=True))
-    print("BENCH",variant,"wall_s",round(time.monotonic()-start,1),"cpu_s",round((cpu-(last_cpu if i else 0))/1e6,1),i,"snapshot bytes",snapshot.stat().st_size,rss,flush=True)
+    print("BENCH",variant,"wall_s",round(finished-begin/1000,2),"cpu_s",round((cpu-(last_cpu if i else 0))/1e6,1),i,"snapshot bytes",snapshot.stat().st_size,rss,flush=True)
     last_cpu=cpu
    print(subprocess.check_output(["docker","logs",name],text=True)[-17000:],flush=True)
   except:

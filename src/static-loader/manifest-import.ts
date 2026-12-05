@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
@@ -21,8 +21,14 @@ import { parseSnapshotGeneratedAt, sameSnapshotTime } from "./validation";
 
 const artifactChunkBytes = 1024 * 1024;
 
+function createSha256() {
+  if (typeof Bun !== "undefined" && typeof Bun.CryptoHasher === "function")
+    return new Bun.CryptoHasher("sha256");
+  return createHash("sha256");
+}
+
 async function sha256File(path: string) {
-  const hash = new Bun.CryptoHasher("sha256");
+  const hash = createSha256();
   for await (const chunk of createReadStream(path, {
     highWaterMark: artifactChunkBytes,
   }))
@@ -31,7 +37,7 @@ async function sha256File(path: string) {
 }
 
 function verifyArtifact(expected: { size: number; sha256: string }) {
-  const digest = new Bun.CryptoHasher("sha256");
+  const digest = createSha256();
   let size = 0;
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
