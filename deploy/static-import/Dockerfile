@@ -38,5 +38,6 @@ RUN mkdir -p /data /cache && chown -R bun:bun /data /cache
 ENV STATIC_IMPORT_QUEUE_DIR=/data \
     STATIC_SNAPSHOT_CACHE_DIR=/cache \
     STATIC_LOADER_DRY_RUN=false
+COPY deploy/static-import/compose.yml deploy/static-import/*.service deploy/static-import/*.timer /usr/share/static-import/
 USER bun
 CMD ["static-import-bridge", "worker"]
