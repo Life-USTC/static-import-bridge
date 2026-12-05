@@ -89,7 +89,7 @@ jobs:
           docker run --rm --network host \
             -v "$PWD/tests:/app/tests:ro,Z" \
             -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
-            life-ustc-static-import:ci bun test tests/pipeline.test.ts
+            life-ustc-static-import:ci bun test tests/integration/pipeline.test.ts
 
       - name: Log in to GHCR
         if: inputs.publish

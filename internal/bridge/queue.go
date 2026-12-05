@@ -68,20 +68,26 @@ func (q *Queue) Close() error {
 	return db.Close()
 }
 func epoch() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+var errDeliveryConflict = errors.New("delivery ID already identifies another snapshot")
+
 func (q *Queue) Enqueue(ctx context.Context, d Delivery) (string, error) {
 	now := epoch()
 	d.Status = "pending"
 	d.CreatedAt = now
 	d.UpdatedAt = now
-	if err := q.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&d).Error; err != nil {
-		return "", err
+	result := q.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&d)
+	if result.Error != nil {
+		return "", result.Error
+	}
+	if result.RowsAffected == 1 {
+		return "queued", nil
 	}
 	var existing Delivery
 	if err := q.db.WithContext(ctx).First(&existing, "id = ?", d.ID).Error; err != nil {
 		return "", err
 	}
-	if existing.Status == "pending" {
-		return "queued", nil
+	if existing.ManifestURL != d.ManifestURL || existing.SnapshotSHA256 != d.SnapshotSHA256 || existing.GeneratedAt != d.GeneratedAt {
+		return "", errDeliveryConflict
 	}
 	return "duplicate", nil
 }
