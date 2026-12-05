@@ -17,6 +17,7 @@ export class Snapshot {
 
   constructor(path: string) {
     this.db = new Database(path, { readonly: true });
+    this.db.run("PRAGMA temp_store = FILE");
   }
 
   close(): void {
@@ -113,6 +114,23 @@ export class Snapshot {
     } finally {
       for (const cursor of cursors) cursor.iterator.return?.();
     }
+  }
+
+  *iterateSchedulesByLesson(): Generator<SnapshotRow> {
+    // A grouped subquery keeps the first room per parent, as firstChild did.
+    // Ordering by lesson bounds the mapper to one section, even when a lesson
+    // appears in several semester chunks. Preserve source order within it.
+    const table = "jw_ws_schedule_table_datum_result_scheduleList";
+    const room = table + "_room";
+    const hasRoomId = this.db.query(`SELECT 1 FROM pragma_table_info(?) WHERE name='id'`).get(room);
+    const sql = `SELECT s.*, r.roomId AS nestedRoomId FROM "${table}" s
+      LEFT JOIN (
+        SELECT parent_store_id, CAST(semester_id AS INTEGER) AS term,
+               ${hasRoomId ? "id" : "NULL"} AS roomId, MIN(store_id) AS firstStoreId
+        FROM "${room}" GROUP BY parent_store_id, CAST(semester_id AS INTEGER)
+      ) r ON r.parent_store_id = s.store_id AND r.term = CAST(s.semester_id AS INTEGER)
+      ORDER BY CAST(s.lessonId AS INTEGER), CAST(s.semester_id AS INTEGER), s.store_id`;
+    yield* this.db.query(sql).iterate() as Iterable<SnapshotRow>;
   }
 
   hasTable(tableName: string): boolean {

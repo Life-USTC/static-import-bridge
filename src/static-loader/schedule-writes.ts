@@ -1,6 +1,7 @@
 import type { Prisma } from "../generated/prisma-node/client";
 import { bulkUpdate, type ColumnValue, chunks } from "./database-writes";
 import { type ScheduleBuild, scheduleKey } from "./mappers";
+import type { SchedulePlan } from "./schedule-plan";
 import { requiredId } from "./required-id";
 
 const SCHEDULE_COLUMNS = [
@@ -50,31 +51,18 @@ type ResolvedSchedule = ScheduleValues & {
 
 export async function writeSchedules(
   tx: Prisma.TransactionClient,
-  builds: ScheduleBuild[],
+  schedules: SchedulePlan,
   sectionMap: Map<number, number>,
   scheduleGroupMap: Map<number, number>,
   roomMap: Map<number, number>,
   teacherMap: Map<number, number>,
   sectionDbIds: number[],
 ): Promise<void> {
-  const buildsBySection = new Map<number, ScheduleBuild[]>();
-  for (const build of builds) {
-    const sectionId = requiredId(
-      sectionMap,
-      build.lessonJwId,
-      `Section jwId ${build.lessonJwId} for Schedule`,
-    );
-    const sectionBuilds = buildsBySection.get(sectionId) ?? [];
-    sectionBuilds.push(build);
-    buildsBySection.set(sectionId, sectionBuilds);
-  }
-  // Reconcile complete sections, including those whose new timetable is empty.
-  // Keep all writes in the caller's single transaction, but never load the
-  // production's entire schedule history or a second resolved copy at once.
+  const sourceIds = new Map(Array.from(sectionMap, ([jwId, id]) => [id, jwId]));
   for (const scopeIds of chunks(sectionDbIds, 500)) {
     await writeScheduleBatch(
       tx,
-      scopeIds.flatMap((id) => buildsBySection.get(id) ?? []),
+      scopeIds.flatMap(id => schedules.rows(sourceIds.get(id)!)),
       sectionMap,
       scheduleGroupMap,
       roomMap,
@@ -183,22 +171,36 @@ async function writeScheduleBatch(
     SCHEDULE_COLUMN_TYPES,
     updates,
   );
-  for (const chunk of chunks(inserts, 1000)) {
-    await tx.schedule.createMany({ data: chunk.map(scheduleCreateData) });
+  // Assign IDs once inside PostgreSQL so teacher links can be inserted without
+  // fetching and reconstructing keys for every newly created schedule.
+  const names = SCHEDULE_COLUMNS.map(column => `"${column}"`).join(", ");
+  const types = SCHEDULE_COLUMNS.map((column, i) => `"${column}" ${SCHEDULE_COLUMN_TYPES[i]}`).join(", ");
+  for (const batch of chunks(inserts, 1000)) {
+    const payload = batch.map(schedule => ({
+      ...scheduleCreateData(schedule),
+      teachers: schedule.teacherParticipations.map(p => ({
+        id: requiredId(teacherMap, p.teacherJwId, `Teacher jwId ${p.teacherJwId} for Schedule ${schedule.key}`),
+        periods: p.periods,
+        exerciseClass: p.exerciseClass,
+      })),
+    }));
+    await tx.$executeRawUnsafe(
+      `WITH input AS MATERIALIZED (
+         SELECT nextval(pg_get_serial_sequence('"Schedule"', 'id'))::int AS id, r.*
+         FROM jsonb_to_recordset($1::jsonb) r(${types}, teachers jsonb)
+       ), inserted AS (
+         INSERT INTO "Schedule" (id, ${names}) SELECT id, ${names} FROM input RETURNING id
+       )
+       INSERT INTO "_ScheduleTeachers" ("A", "B", periods, "exerciseClass")
+       SELECT inserted.id, t.id, t.periods, t."exerciseClass"
+       FROM inserted JOIN input USING (id)
+       CROSS JOIN LATERAL jsonb_to_recordset(input.teachers)
+           AS t(id int, periods float8, "exerciseClass" boolean)`,
+      JSON.stringify(payload),
+    );
   }
 
-  const scheduleRows =
-    inserts.length === 0
-      ? [...existingByKey.values()]
-      : await tx.schedule.findMany({
-          where: { sectionId: { in: sectionDbIds } },
-        });
-  const scheduleKeyToId = new Map<string, number>();
-  for (const row of scheduleRows) {
-    scheduleKeyToId.set(scheduleRowKey(row), row.id);
-  }
-
-  for (const batch of chunks(resolved, 1000)) {
+  for (const batch of chunks(resolved.filter(schedule => existingByKey.has(schedule.key)), 1000)) {
     const scopeIds: number[] = [];
     const participations: Array<{
       A: number;
@@ -207,11 +209,7 @@ async function writeScheduleBatch(
       exerciseClass: boolean | null;
     }> = [];
     for (const schedule of batch) {
-      const scheduleId = requiredId(
-        scheduleKeyToId,
-        schedule.key,
-        `Schedule ${schedule.key}`,
-      );
+      const scheduleId = existingByKey.get(schedule.key)!.id;
       scopeIds.push(scheduleId);
       for (const participation of schedule.teacherParticipations) {
         const teacherId = requiredId(

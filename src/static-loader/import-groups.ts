@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SchedulePlan } from "./schedule-plan";
 import type { Prisma } from "../generated/prisma-node/client";
 import { STATIC_IMPORT_TRANSFORM_REVISION } from "./import-state";
 
@@ -12,11 +13,16 @@ export function profilesInJsonOrder<T extends { jwId: number }>(profiles: readon
 
 /** Hash mapped values, not SQLite row IDs, fetch receipts or timestamps. */
 export function importGroupDigest(
-  collections: readonly (readonly unknown[] | { orderedProfiles: readonly unknown[] })[],
+  collections: readonly (readonly unknown[] | { orderedProfiles: readonly unknown[] } | { scheduleLines: string[] })[],
 ): string {
   const hash = createHash("sha256");
   for (const rows of collections) {
     hash.update("[");
+    if ("scheduleLines" in rows) {
+      for (const line of rows.scheduleLines.sort()) hash.update(line).update("\n");
+      hash.update("]");
+      continue;
+    }
     if ("orderedProfiles" in rows) {
       for (const profile of rows.orderedProfiles)
         hash.update(JSON.stringify(profile)).update("\n");
@@ -87,6 +93,7 @@ export async function previousSectionRevisionTracked(
 export function semesterImportDigests(
   sections: readonly { jwId: number; semesterCode: number }[],
   examSemesters: ReadonlySet<number>,
+  schedules: SchedulePlan,
   collections: readonly (readonly (
     | { lessonJwId: number }
     | { sectionJwId: number }
@@ -115,7 +122,11 @@ export function semesterImportDigests(
   return new Map(
     [...grouped].map(([term, rows]) => [
       `semester:${term}`,
-      importGroupDigest([...rows, [examSemesters.has(term)]]),
+      importGroupDigest([
+        rows[0], rows[1],
+        { scheduleLines: (rows[0] as { jwId: number }[]).flatMap(s => schedules.lines(s.jwId)) },
+        ...rows.slice(2), [examSemesters.has(term)],
+      ]),
     ]),
   );
 }

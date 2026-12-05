@@ -250,15 +250,13 @@ async function importSnapshot(
   const plan = {
     sections,
     scheduleGroups,
-    schedules,
     sectionTeacherPairs,
     teacherAssignments,
     adminClassSectionPairs,
     exams,
   };
-  const groupDigests = semesterImportDigests(sections, examSemesterJwIds, [
+  const groupDigests = semesterImportDigests(sections, examSemesterJwIds, schedules, [
     scheduleGroups,
-    schedules,
     sectionTeacherPairs,
     teacherAssignments,
     adminClassSectionPairs,
@@ -321,7 +319,7 @@ async function importSnapshot(
     sections: sections.length,
     teachers: teachers.length,
     scheduleGroups: scheduleGroups.length,
-    schedules: schedules.length,
+    schedules: schedules.count,
     exams: exams.length,
     rooms: rooms.length,
     buildings: buildings.length,
@@ -377,7 +375,6 @@ async function importSnapshot(
     const forLessons = <T extends { lessonJwId: number }>(rows: T[]) =>
       rows.filter((row) => sectionIds.has(row.lessonJwId));
     const scheduleGroups = forLessons(plan.scheduleGroups);
-    const schedules = forLessons(plan.schedules);
     const sectionTeacherPairs = forSections(plan.sectionTeacherPairs);
     const teacherAssignments = forSections(plan.teacherAssignments);
     const adminClassSectionPairs = forSections(plan.adminClassSectionPairs);
