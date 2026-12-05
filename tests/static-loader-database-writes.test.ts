@@ -1,9 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-  bulkUpdate,
-  bulkUpsert,
-  chunks,
-} from "../src/static-loader/database-writes";
+import { bulkUpsert, chunks } from "../src/static-loader/database-writes";
 
 describe("static loader database write guards", () => {
   it("rejects invalid chunk sizes", () => {
@@ -26,7 +22,15 @@ describe("static loader database write guards", () => {
 
   it("rejects unsafe identifiers before executing SQL", async () => {
     await expect(
-      bulkUpdate({} as never, 'Teacher"', ["nameCn"], ["text"], []),
+      bulkUpsert(
+        {} as never,
+        'Teacher"',
+        "jwId",
+        "int",
+        ["nameCn"],
+        ["text"],
+        [{ key: 1, values: ["Teacher"] }],
+      ),
     ).rejects.toThrow("Invalid table name");
   });
 });
