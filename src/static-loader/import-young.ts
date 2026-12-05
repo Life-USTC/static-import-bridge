@@ -8,6 +8,7 @@ import type { Prisma } from "../generated/prisma-node/client";
 import { bulkUpsert, type ColumnValue } from "./database-writes";
 import type { ImportRecordCounts } from "./import-types";
 import { syncYoungOrganizationSources } from "./young-organization-sources";
+import { syncYoungOrganizations } from "./young-organizations";
 import type { YoungEventBuild } from "./young-plan";
 
 /** Skip reused or older Young data even when another dataset advances the snapshot. */
@@ -15,6 +16,7 @@ export async function syncYoungSnapshot(
   tx: Prisma.TransactionClient,
   builds: YoungEventBuild[],
   syncedAt: Date | undefined,
+  names: Parameters<typeof syncYoungOrganizations>[2] = [],
 ): Promise<Date | undefined> {
   if (!syncedAt) return undefined;
   const current = await tx.staticImportState.findUnique({
@@ -28,6 +30,7 @@ export async function syncYoungSnapshot(
     sourceObservedAt: syncedAt,
     complete: true,
   });
+  await syncYoungOrganizations(tx, builds, names);
   return syncedAt;
 }
 
