@@ -4,9 +4,7 @@ Imports the SQLite snapshots published by [Life-USTC/static](https://github.com/
 
 On `jp-2`, the webhook verifies signed publication notifications and queues them. The worker fetches and verifies the manifest and snapshot, writes through the restricted importer role, and reconciles the current manifest periodically.
 
-The Go executable owns the HTTP webhook, durable SQLite queue, worker lifecycle and image updater. Queue access uses GORM's official SQLite driver; existing queue files are opened without rewriting their schema. Only the worker recovers interrupted deliveries, and deployments must run one worker per queue. Import logs stream immediately, and stopping the worker kills its entire import process group so PostgreSQL can roll back unfinished transactions.
-
-The TypeScript/Bun importer remains the data-plane implementation during the Go migration. Run `go test -race ./...` for queue, signed-delivery, cancellation and image-retention invariants. The image build also runs these tests; CI then exercises the real importer against restricted PostgreSQL grants.
+The webhook and worker run as separate Bun processes with separate credentials. They share the existing SQLite queue. Run one worker per queue. It calls the TypeScript importer directly, records a successful delivery after cache acknowledgement, and recovers interrupted deliveries on restart. Stopping the worker closes its database connection so PostgreSQL rolls back unfinished transactions. Go builds only the standalone host image updater.
 
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
@@ -19,7 +17,7 @@ The worker is limited to 2500 MiB of memory with no swap, matching the full-snap
 | Change | Where it is exercised | Evidence |
 | --- | --- | --- |
 | Collection, partial-source retention and assembly | Static | Offline collectors, SQLite completeness, manifest and signed notification tests |
-| Mapping, generation checks and durable queue | Bridge | Go race tests and offline Bun cases against the image |
+| Mapping, generation checks and durable queue | Bridge | Bun queue, webhook and mapping tests against the image |
 | SQLite to PostgreSQL and cache acknowledgement | Bridge | Run that image against the pinned Server migrations and restricted grants; assert committed data, replay and an HTTP purge receipt |
 | Server schema or grant changes | Server | Verify application-facing database behavior and the actual cache endpoint using PostgreSQL fixtures |
 | Host packaging | Bridge | Extract Compose and units from the tested image and resolve both services against the candidate image |

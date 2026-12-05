@@ -1,8 +1,7 @@
 FROM golang:1.26.10-alpine AS runtime-build
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -27,6 +26,9 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/src/generated ./src/generated
+ENV PATH="/app/bin:${PATH}"
+COPY deploy/bin /app/bin
+COPY src/runtime ./src/runtime
 COPY src/static-loader ./src/static-loader
 COPY --from=server-contract /src/features/young/server/young-organizer-normalization.ts ./src/features/young/server/young-organizer-normalization.ts
 COPY --from=server-contract /src/lib/catalog-edge-cache-tag.ts ./src/lib/catalog-edge-cache-tag.ts

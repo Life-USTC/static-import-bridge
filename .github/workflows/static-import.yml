@@ -86,7 +86,7 @@ jobs:
           psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
             --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
 
-          docker run --rm --network host \
+          docker run --rm --memory=2500m --memory-swap=2500m --network host \
             -v "$PWD/tests:/app/tests:ro,Z" \
             -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
             life-ustc-static-import:ci bun test tests/integration/pipeline.test.ts
