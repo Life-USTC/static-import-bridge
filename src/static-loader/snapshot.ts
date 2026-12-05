@@ -83,9 +83,11 @@ export class Snapshot {
   private firstRoomChild(table: string, alias: string, parent: string) {
     const sameTerm = `COALESCE(CAST(${alias}.semester_id AS INTEGER), 0) =
       COALESCE(CAST(${parent}.semester_id AS INTEGER), 0)`;
-    const differentKey = this.db.query(
-      `SELECT 1 FROM "${table}" WHERE store_id IS NOT parent_store_id LIMIT 1`,
-    ).get();
+    const differentKey = this.db
+      .query(
+        `SELECT 1 FROM "${table}" WHERE store_id IS NOT parent_store_id LIMIT 1`,
+      )
+      .get();
     if (!differentKey)
       return `LEFT JOIN "${table}" ${alias} ON ${alias}.store_id = ${parent}.store_id AND ${sameTerm}`;
     return `LEFT JOIN (
@@ -101,16 +103,35 @@ export class Snapshot {
     // Snapshot v6 can omit optional upstream fields. Keep the projected
     // business fields and discard fetch IDs and positions before DISTINCT.
     const groups = [
-      ["r", base, ["id", "nameZh", "nameEn", "code", "floor", "virtual", "seatsForLesson", "remark", "seats"]],
+      [
+        "r",
+        base,
+        [
+          "id",
+          "nameZh",
+          "nameEn",
+          "code",
+          "floor",
+          "virtual",
+          "seatsForLesson",
+          "remark",
+          "seats",
+        ],
+      ],
       ["b", base + "_building", ["id", "nameZh", "nameEn", "code"]],
       ["c", base + "_building_campus", ["id", "nameZh", "nameEn", "code"]],
       ["t", base + "_roomType", ["id", "nameZh", "nameEn", "code"]],
     ] as const;
-    const projected = groups.map(([alias, table, fields]) => {
-      const columns = this.db.query("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[];
-      return fields.filter(field => columns.some(c => c.name === field))
-        .map(field => `${alias}."${field}" AS "${alias}_${field}"`);
-    }).flat();
+    const projected = groups
+      .map(([alias, table, fields]) => {
+        const columns = this.db
+          .query("SELECT name FROM pragma_table_info(?)")
+          .all(table) as { name: string }[];
+        return fields
+          .filter((field) => columns.some((c) => c.name === field))
+          .map((field) => `${alias}."${field}" AS "${alias}_${field}"`);
+      })
+      .flat();
     const sql = `SELECT DISTINCT ${["COALESCE(CAST(r.semester_id AS INTEGER), 0) AS semester", ...projected].join(", ")}
       FROM "${base}" r
       ${this.firstRoomChild(base + "_building", "b", "r")}
@@ -118,18 +139,29 @@ export class Snapshot {
       ${this.firstRoomChild(base + "_roomType", "t", "r")}
       WHERE r.store_id IS NOT NULL`;
     for (const row of this.db.query(sql).iterate() as Iterable<SnapshotRow>) {
-      const [room, building, campus, roomType] = groups.map(([alias, , fields]) =>
-        Object.fromEntries(fields.map(field => [field, row[alias + "_" + field]])));
-      yield { semester: Number(row.semester), room, building, campus, roomType };
+      const [room, building, campus, roomType] = groups.map(
+        ([alias, , fields]) =>
+          Object.fromEntries(
+            fields.map((field) => [field, row[alias + "_" + field]]),
+          ),
+      );
+      yield {
+        semester: Number(row.semester),
+        room,
+        building,
+        campus,
+        roomType,
+      };
     }
   }
 
   *iterateSchedulesByLesson(): Generator<SnapshotRow> {
     const table = "jw_ws_schedule_table_datum_result_scheduleList";
     const room = table + "_room";
-    const hasColumn = (name: string, field: string) => this.db.query(
-      "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
-    ).get(name, field);
+    const hasColumn = (name: string, field: string) =>
+      this.db
+        .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
+        .get(name, field);
     if (!hasColumn(table, "lessonId")) return;
     // Preserve the historical source order within each lesson, including
     // duplicates delivered under different semester contexts.

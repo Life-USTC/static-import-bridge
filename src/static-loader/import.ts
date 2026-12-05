@@ -182,9 +182,12 @@ async function importSnapshot(
   const catalogLookups = loadCatalogLookups(snapshot);
 
   snapshot.clearCachedRows([
-    "catalog_teach_lesson_list_for_teach_courseCategory", "catalog_teach_lesson_list_for_teach_courseClassify",
-    "catalog_teach_lesson_list_for_teach_courseGradation", "catalog_teach_lesson_list_for_teach_courseType",
-    "catalog_teach_lesson_list_for_teach_education", "catalog_teach_lesson_list_for_teach_classType",
+    "catalog_teach_lesson_list_for_teach_courseCategory",
+    "catalog_teach_lesson_list_for_teach_courseClassify",
+    "catalog_teach_lesson_list_for_teach_courseGradation",
+    "catalog_teach_lesson_list_for_teach_courseType",
+    "catalog_teach_lesson_list_for_teach_education",
+    "catalog_teach_lesson_list_for_teach_classType",
   ]);
 
   const { teacherTitles, teacherLessonTypes, examBatches } =
@@ -264,13 +267,18 @@ async function importSnapshot(
     adminClassSectionPairs,
     exams,
   };
-  const groupDigests = semesterImportDigests(sections, examSemesterJwIds, schedules, [
-    scheduleGroups,
-    sectionTeacherPairs,
-    teacherAssignments,
-    adminClassSectionPairs,
-    exams,
-  ]);
+  const groupDigests = semesterImportDigests(
+    sections,
+    examSemesterJwIds,
+    schedules,
+    [
+      scheduleGroups,
+      sectionTeacherPairs,
+      teacherAssignments,
+      adminClassSectionPairs,
+      exams,
+    ],
+  );
   groupDigests.set(
     "official-profiles",
     importGroupDigest([
@@ -505,8 +513,15 @@ async function importSnapshot(
 
     await step(async function syncSchedules() {
       for (const batch of chunks([...sectionMap], 500)) {
-        await writeSchedules(tx, batch.flatMap(([id]) => schedules.rows(id)),
-          sectionMap, scheduleGroupMap, roomMap, teacherMap, batch.map(([, id]) => id));
+        await writeSchedules(
+          tx,
+          batch.flatMap(([id]) => schedules.rows(id)),
+          sectionMap,
+          scheduleGroupMap,
+          roomMap,
+          teacherMap,
+          batch.map(([, id]) => id),
+        );
       }
     });
     const examMap = await step(

@@ -57,12 +57,15 @@ export async function writeSchedules(
   teacherMap: Map<number, number>,
   sectionDbIds: number[],
 ): Promise<void> {
-  const resolved: ResolvedSchedule[] = builds.map((build) => {
+  const scope = new Set(sectionDbIds);
+  const resolved: ResolvedSchedule[] = [];
+  for (const build of builds) {
     const sectionId = requiredId(
       sectionMap,
       build.lessonJwId,
       `Section jwId ${build.lessonJwId} for Schedule`,
     );
+    if (!scope.has(sectionId)) continue;
     const scheduleGroupId = requiredId(
       scheduleGroupMap,
       build.scheduleGroupJwId,
@@ -76,7 +79,7 @@ export async function writeSchedules(
             build.roomJwId,
             `Room jwId ${build.roomJwId} for Section jwId ${build.lessonJwId}`,
           );
-    return {
+    resolved.push({
       periods: build.periods ?? 0,
       date: build.date,
       weekday: build.weekday,
@@ -108,8 +111,8 @@ export async function writeSchedules(
         roomId,
       ),
       teacherParticipations: build.teacherParticipations,
-    };
-  });
+    });
+  }
 
   const existingRows = await tx.schedule.findMany({
     where: { sectionId: { in: sectionDbIds } },
@@ -149,13 +152,19 @@ export async function writeSchedules(
   );
   // Assign IDs once inside PostgreSQL so teacher links can be inserted without
   // fetching and reconstructing keys for every newly created schedule.
-  const names = SCHEDULE_COLUMNS.map(column => `"${column}"`).join(", ");
-  const types = SCHEDULE_COLUMNS.map((column, i) => `"${column}" ${SCHEDULE_COLUMN_TYPES[i]}`).join(", ");
+  const names = SCHEDULE_COLUMNS.map((column) => `"${column}"`).join(", ");
+  const types = SCHEDULE_COLUMNS.map(
+    (column, i) => `"${column}" ${SCHEDULE_COLUMN_TYPES[i]}`,
+  ).join(", ");
   for (const batch of chunks(inserts, 1000)) {
-    const payload = batch.map(schedule => ({
+    const payload = batch.map((schedule) => ({
       ...scheduleCreateData(schedule),
-      teachers: schedule.teacherParticipations.map(p => ({
-        id: requiredId(teacherMap, p.teacherJwId, `Teacher jwId ${p.teacherJwId} for Schedule ${schedule.key}`),
+      teachers: schedule.teacherParticipations.map((p) => ({
+        id: requiredId(
+          teacherMap,
+          p.teacherJwId,
+          `Teacher jwId ${p.teacherJwId} for Schedule ${schedule.key}`,
+        ),
         periods: p.periods,
         exerciseClass: p.exerciseClass,
       })),
@@ -176,7 +185,10 @@ export async function writeSchedules(
     );
   }
 
-  for (const batch of chunks(resolved.filter(schedule => existingByKey.has(schedule.key)), 1000)) {
+  for (const batch of chunks(
+    resolved.filter((schedule) => existingByKey.has(schedule.key)),
+    1000,
+  )) {
     const scopeIds: number[] = [];
     const participations: Array<{
       A: number;

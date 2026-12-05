@@ -7,18 +7,20 @@ export class SchedulePlan {
   count = 0;
 
   addSection(id: number, rows: ReadonlyMap<string, ScheduleBuild>) {
-    const lines = Array.from(rows.values(), row => JSON.stringify(row));
+    const lines = Array.from(rows.values(), (row) => JSON.stringify(row));
     this.sections.set(id, Bun.zstdCompressSync(lines.join("\n"), { level: 1 }));
     this.count += lines.length;
   }
 
   lines(id: number): string[] {
     const bytes = this.sections.get(id);
-    return bytes ? this.decoder.decode(Bun.zstdDecompressSync(bytes)).split("\n") : [];
+    return bytes
+      ? this.decoder.decode(Bun.zstdDecompressSync(bytes)).split("\n")
+      : [];
   }
 
   rows(id: number): ScheduleBuild[] {
-    return this.lines(id).map(line => {
+    return this.lines(id).map((line) => {
       const row = JSON.parse(line);
       if (row.date !== undefined) row.date = new Date(row.date);
       return row as ScheduleBuild;

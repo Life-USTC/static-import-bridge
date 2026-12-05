@@ -209,7 +209,8 @@ export function loadScheduleData(
     const sectionJwId = asInt(row.lessonId);
     if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
     if (sectionJwId !== currentLesson) {
-      if (currentLesson !== undefined) schedules.addSection(currentLesson, schedulesByKey);
+      if (currentLesson !== undefined)
+        schedules.addSection(currentLesson, schedulesByKey);
       schedulesByKey.clear();
       currentLesson = sectionJwId;
     }
@@ -218,9 +219,7 @@ export function loadScheduleData(
         `Schedule for Section jwId ${sectionJwId} is missing scheduleGroupId`,
       );
     }
-    const roomJwId =
-      asInt(row.nestedRoomId) ??
-      asInt(row.roomId);
+    const roomJwId = asInt(row.nestedRoomId) ?? asInt(row.roomId);
     const key = scheduleKey(row, roomJwId);
     const personId = asInt(row.personId);
     const teacherJwId =
@@ -243,7 +242,8 @@ export function loadScheduleData(
       mergeSchedule(existing, row, teacherJwId, roomJwId);
     }
   }
-  if (currentLesson !== undefined) schedules.addSection(currentLesson, schedulesByKey);
+  if (currentLesson !== undefined)
+    schedules.addSection(currentLesson, schedulesByKey);
 
   for (const lesson of scheduleLessons) {
     const sectionJwId = asInt(lesson.id);
