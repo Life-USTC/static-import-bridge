@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import type { PrismaClient } from "../generated/prisma-node/client";
@@ -17,7 +17,7 @@ import {
   type StaticSnapshotManifest,
   snapshotArtifactUrl,
 } from "./manifest";
-import { parseSnapshotGeneratedAt } from "./validation";
+import { parseSnapshotGeneratedAt, sameSnapshotTime } from "./validation";
 
 async function sha256File(path: string) {
   const hash = createHash("sha256");
@@ -25,19 +25,32 @@ async function sha256File(path: string) {
   return hash.digest("hex");
 }
 
-async function download(url: string, path: string, fetchImpl: SnapshotFetch) {
-  const response = await fetchImpl(url);
-  if (!response.ok || !response.body) {
-    throw new Error(`Snapshot download failed (HTTP ${response.status})`);
-  }
-  const temporary = `${path}.${randomUUID()}.download`;
+async function writeVerifiedArtifact(
+  source: Readable,
+  path: string,
+  expected: { size: number; sha256: string },
+  gzip = false,
+) {
+  const temporary = `${path}.${randomUUID()}.partial`;
+  const digest = createHash("sha256");
+  let size = 0;
+  const verify = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      size += chunk.length;
+      if (size > expected.size) {
+        callback(new Error("Snapshot exceeds declared size"));
+        return;
+      }
+      digest.update(chunk);
+      callback(null, chunk);
+    },
+  });
   try {
-    await pipeline(
-      Readable.fromWeb(
-        response.body as import("node:stream/web").ReadableStream,
-      ),
-      createWriteStream(temporary),
-    );
+    const streams = gzip ? [source, createGunzip(), verify] : [source, verify];
+    await pipeline([...streams, createWriteStream(temporary)]);
+    if (size !== expected.size || digest.digest("hex") !== expected.sha256) {
+      throw new Error("Snapshot digest or size does not match manifest");
+    }
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
@@ -75,44 +88,19 @@ export async function materializeManifestSnapshot(input: {
     ))
   ) {
     await rm(compressed, { force: true });
-    await download(
+    const response = await fetchImpl(
       snapshotArtifactUrl(input.manifestUrl, manifest.compressedSnapshot.url),
-      compressed,
-      fetchImpl,
     );
-    if (
-      !(await validArtifact(
-        compressed,
-        manifest.compressedSnapshot.sha256,
-        manifest.compressedSnapshot.size,
-      ))
-    ) {
-      throw new Error(
-        "Compressed snapshot digest or size does not match manifest",
-      );
+    if (!response.ok || !response.body) {
+      throw new Error(`Snapshot download failed (HTTP ${response.status})`);
     }
-  }
-  const temporary = `${raw}.${randomUUID()}.decompress`;
-  try {
-    await pipeline(
-      createReadStream(compressed),
-      createGunzip(),
-      createWriteStream(temporary),
+    await writeVerifiedArtifact(
+      Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+      compressed,
+      manifest.compressedSnapshot,
     );
-    await rename(temporary, raw);
-  } finally {
-    await rm(temporary, { force: true });
   }
-  if (
-    !(await validArtifact(
-      raw,
-      manifest.snapshot.sha256,
-      manifest.snapshot.size,
-    ))
-  ) {
-    await rm(raw, { force: true });
-    throw new Error("Snapshot digest or size does not match manifest");
-  }
+  await writeVerifiedArtifact(createReadStream(compressed), raw, manifest.snapshot, true);
   return raw;
 }
 
@@ -152,12 +140,23 @@ export async function runManifestImport(input: {
   manifestUrl: string;
   cacheDir: string;
   dryRun: boolean;
+  expectedSha256?: string;
+  expectedGeneratedAt?: string;
   fetchImpl?: SnapshotFetch;
 }) {
   const manifest = await readStaticSnapshotManifest(
     input.manifestUrl,
     input.fetchImpl,
   );
+  if (input.expectedSha256 || input.expectedGeneratedAt) {
+    if (
+      manifest.snapshot.sha256 !== input.expectedSha256 ||
+      !input.expectedGeneratedAt ||
+      !sameSnapshotTime(manifest.generatedAt, input.expectedGeneratedAt)
+    ) {
+      throw new Error("Published manifest differs from the queued delivery");
+    }
+  }
   if (manifest.snapshotSchemaVersion !== "6") {
     throw new Error(
       `Unsupported snapshot schema version: ${manifest.snapshotSchemaVersion}`,
@@ -179,6 +178,7 @@ export async function runManifestImport(input: {
   const { runImport } = await import("./import");
   return runImport(input.prisma, {
     snapshotPath,
+    manifestGeneratedAt: manifest.generatedAt,
     snapshotSha256: manifest.snapshot.sha256,
     dryRun: input.dryRun,
   });

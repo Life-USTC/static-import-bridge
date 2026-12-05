@@ -36,9 +36,17 @@ test.skipIf(!process.env.IMPORTER_DATABASE_URL)(
         snapshot: { sha256: digest(raw), size: raw.length },
         compressedSnapshot: { url: "snapshot.sqlite.gz", sha256: digest(compressed), size: compressed.length },
       };
+      let purges = 0;
       server = Bun.serve({
         hostname: "127.0.0.1", port: 0,
         fetch(request) {
+          if (new URL(request.url).pathname === "/_internal/edge-cache/purge") {
+            if (request.method !== "POST" || request.headers.get("X-Edge-Cache-Purge-Secret") !== "fixture") {
+              return new Response(null, { status: 403 });
+            }
+            purges++;
+            return Response.json({ purged: ["catalog"] });
+          }
           return new URL(request.url).pathname === "/snapshot-manifest.json"
             ? Response.json(manifest) : new Response(compressed);
         },
@@ -62,7 +70,8 @@ test.skipIf(!process.env.IMPORTER_DATABASE_URL)(
           STATIC_IMPORT_QUEUE_DIR: root,
           STATIC_SNAPSHOT_CACHE_DIR: join(root, "cache"),
           STATIC_SNAPSHOT_MANIFEST_URL: manifestURL,
-          ALLOW_SKIPPING_POST_IMPORT_CACHE_PURGE: "true",
+          APP_PUBLIC_ORIGIN: server.url.origin,
+          EDGE_CACHE_PURGE_SECRET: "fixture",
         },
         stdout: "inherit", stderr: "inherit",
       });
@@ -86,6 +95,7 @@ test.skipIf(!process.env.IMPORTER_DATABASE_URL)(
       queue.query(`INSERT INTO deliveries (id,manifest_url,snapshot_sha256,generated_at,status,created_at,updated_at)
         VALUES (?,?,?,?,'pending',2,2)`).run(replayId, manifestURL, digest(raw), generatedAt);
       expect((await completed(replayId)).outcome).toBe("unchanged");
+      expect(purges).toBe(1);
       const result = await pool.query(`SELECT section.code, course."nameCn", semester.code AS semester
         FROM "Section" section JOIN "Course" course ON course.id=section."courseId"
         JOIN "Semester" semester ON semester.id=section."semesterId" WHERE section."jwId"=101`);

@@ -14,6 +14,23 @@ The importer runs Bun in its low-memory mode, releases cached row graphs between
 
 The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
 
+## Following a publication
+
+Use the publisher run's delivery ID to find the row in the queue volume's
+`queue.sqlite` (table `deliveries`). HTTP 202 acknowledges durable enqueue.
+The worker checks the signed SHA and generation against the manifest before
+opening a database transaction. A mismatch retries with backoff up to five
+attempts. If Pages has moved on, the newer delivery or periodic reconciliation
+imports the current manifest. The old delivery can finish as failed.
+
+A successful delivery records the raw SHA, generation and outcome in
+`report_json`. `committed` wrote the generation; `unchanged` found it already
+applied. In production both require successful cache invalidation or an existing
+purge receipt. If the database committed but the purge failed, retrying the
+generation completes invalidation. Compare the raw SHA to the Server database's
+`StaticImportState` row with ID `global`. The webhook's `/healthz` shows queue
+counts; use worker logs for the failure reason and reconciliation results.
+
 ## Image releases and jp-2 deployment
 
 A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
