@@ -595,7 +595,7 @@ describe("static import write churn", () => {
           // in the second batch; the last section is outside this source's scope.
           await writeSchedules(
             tx,
-            [build(keptSection)],
+            [build(keptSection), { ...build(uncoveredSection), periods: 99 }],
             sectionMap,
             groupMap,
             new Map(),

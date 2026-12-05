@@ -13,19 +13,16 @@ import { asInt, type SnapshotRow } from "../src/static-loader/snapshot-values";
 function fakeSnapshot(tables: Record<string, SnapshotRow[]>): Snapshot {
   return {
     clearCachedRows() {},
-    *iterateSemesterTables(names: string[]) {
-      yield new Map(names.map((name) => [name, tables[name] ?? []]));
-    },
-    groupByParent: (rows: SnapshotRow[]) => {
-      const groups = new Map<number, SnapshotRow[]>();
-      for (const row of rows) {
-        const parent = asInt(row.parent_store_id);
-        if (parent == null) continue;
-        const children = groups.get(parent) ?? [];
-        children.push(row);
-        groups.set(parent, children);
+    *iterateRoomHierarchy() {
+      const base = "jw_ws_schedule_table_datum_result_scheduleList_room";
+      const child = (suffix: string, parent?: SnapshotRow) =>
+        parent && tables[base + suffix]?.find(r => r.parent_store_id === parent.store_id);
+      for (const room of tables[base] ?? []) {
+        if (asInt(room.store_id) == null) continue;
+        const building = child("_building", room);
+        yield { room, building, campus: child("_building_campus", building),
+          roomType: child("_roomType", room), semester: asInt(room.semester_id) ?? 0 };
       }
-      return groups;
     },
     queryAll: (table: string) => tables[table] ?? [],
     queryGrouped: (table: string, parentColumn = "parent_store_id") => {

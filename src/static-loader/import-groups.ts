@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SchedulePlan } from "./schedule-plan";
 import type { Prisma } from "../generated/prisma-node/client";
 import { STATIC_IMPORT_TRANSFORM_REVISION } from "./import-state";
 
@@ -12,11 +13,21 @@ export function profilesInJsonOrder<T extends { jwId: number }>(profiles: readon
 
 /** Hash mapped values, not SQLite row IDs, fetch receipts or timestamps. */
 export function importGroupDigest(
-  collections: readonly (readonly unknown[] | { orderedProfiles: readonly unknown[] })[],
+  collections: readonly (
+    | readonly unknown[]
+    | { orderedProfiles: readonly unknown[] }
+    | { scheduleLines: string[] }
+  )[],
 ): string {
   const hash = createHash("sha256");
   for (const rows of collections) {
     hash.update("[");
+    if ("scheduleLines" in rows) {
+      for (const line of rows.scheduleLines.sort())
+        hash.update(line).update("\n");
+      hash.update("]");
+      continue;
+    }
     if ("orderedProfiles" in rows) {
       for (const profile of rows.orderedProfiles)
         hash.update(JSON.stringify(profile)).update("\n");
@@ -29,7 +40,9 @@ export function importGroupDigest(
     const ordered = rows.map((row) => {
       const json = JSON.stringify(row);
       if (json.length <= 256) return { key: json, complete: true, row };
-      const key = Buffer.from(json.slice(0, 256), "utf16le").toString("utf16le");
+      const key = Buffer.from(json.slice(0, 256), "utf16le").toString(
+        "utf16le",
+      );
       return { key, complete: false, row };
     });
     ordered.sort((left, right) => {
@@ -42,7 +55,9 @@ export function importGroupDigest(
       return first < second ? -1 : first > second ? 1 : 0;
     });
     for (const entry of ordered)
-      hash.update(entry.complete ? entry.key : JSON.stringify(entry.row)).update("\n");
+      hash
+        .update(entry.complete ? entry.key : JSON.stringify(entry.row))
+        .update("\n");
     hash.update("]");
   }
   return hash.digest("hex");
@@ -87,9 +102,9 @@ export async function previousSectionRevisionTracked(
 export function semesterImportDigests(
   sections: readonly { jwId: number; semesterCode: number }[],
   examSemesters: ReadonlySet<number>,
+  schedules: SchedulePlan,
   collections: readonly (readonly (
-    | { lessonJwId: number }
-    | { sectionJwId: number }
+    { lessonJwId: number } | { sectionJwId: number }
   )[])[],
 ): Map<string, string> {
   const terms = new Map(sections.map((row) => [row.jwId, row.semesterCode]));
@@ -115,7 +130,17 @@ export function semesterImportDigests(
   return new Map(
     [...grouped].map(([term, rows]) => [
       `semester:${term}`,
-      importGroupDigest([...rows, [examSemesters.has(term)]]),
+      importGroupDigest([
+        rows[0],
+        rows[1],
+        {
+          scheduleLines: (rows[0] as { jwId: number }[]).flatMap((s) =>
+            schedules.lines(s.jwId),
+          ),
+        },
+        ...rows.slice(2),
+        [examSemesters.has(term)],
+      ]),
     ]),
   );
 }

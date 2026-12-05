@@ -22,19 +22,16 @@ describe("static schedule plan", () => {
       queryAll: (table: string) => rowsByTable[table] ?? [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSemesterTables(
-        this: { queryAll: (table: string) => Record<string, unknown>[] },
-        tables: string[],
-      ) {
-        yield new Map(tables.map((table) => [table, this.queryAll(table)]));
+      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+        yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
 
     const plan = loadScheduleData(snapshot, new Set([1]), [], []);
 
-    expect(plan.schedules).toHaveLength(1);
+    expect(plan.schedules.count).toBe(1);
     expect(
-      plan.schedules[0].teacherParticipations.map((p) => p.teacherJwId),
+      plan.schedules.rows(1)[0].teacherParticipations.map((p) => p.teacherJwId),
     ).toEqual([10915]);
     expect(plan.scheduleInfrastructureTeacherPairs).toEqual([
       { sectionJwId: 1, teacherJwId: 10915 },
@@ -49,11 +46,8 @@ describe("static schedule plan", () => {
           : [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSemesterTables(
-        this: { queryAll: (table: string) => Record<string, unknown>[] },
-        tables: string[],
-      ) {
-        yield new Map(tables.map((table) => [table, this.queryAll(table)]));
+      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+        yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
 
@@ -70,11 +64,8 @@ describe("static schedule plan", () => {
           : [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSemesterTables(
-        this: { queryAll: (table: string) => Record<string, unknown>[] },
-        tables: string[],
-      ) {
-        yield new Map(tables.map((table) => [table, this.queryAll(table)]));
+      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+        yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
 

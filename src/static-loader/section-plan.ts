@@ -15,6 +15,7 @@ import {
   scheduleKey,
   type TeacherAssignmentBuild,
 } from "./mappers";
+import { SchedulePlan } from "./schedule-plan";
 import type { Snapshot } from "./snapshot";
 import { asInt, asString, type SnapshotRow } from "./snapshot-values";
 import { sectionTeacherNameKey } from "./teacher-identity";
@@ -122,7 +123,7 @@ export function loadScheduleData(
   adminClassSectionPairs: AdminClassSectionPair[],
 ): {
   scheduleGroups: ScheduleGroupBuild[];
-  schedules: ScheduleBuild[];
+  schedules: SchedulePlan;
   scheduleInfrastructureTeacherPairs: SectionTeacherPair[];
 } {
   const scheduleLessons = snapshot.queryAll(
@@ -202,49 +203,47 @@ export function loadScheduleData(
     scheduleTeacherPairKeys.add(key);
     scheduleTeacherPairs.push({ sectionJwId, teacherJwId });
   };
-  const scheduleTable = "jw_ws_schedule_table_datum_result_scheduleList";
-  for (const tables of snapshot.iterateSemesterTables([
-    scheduleTable,
-    `${scheduleTable}_room`,
-  ])) {
-    const rooms = snapshot.groupByParent(
-      tables.get(`${scheduleTable}_room`) ?? [],
-    );
-    for (const row of tables.get(scheduleTable) ?? []) {
-      const sectionJwId = asInt(row.lessonId);
-      if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId))
-        continue;
-      if (asInt(row.scheduleGroupId) == null) {
-        throw new Error(
-          `Schedule for Section jwId ${sectionJwId} is missing scheduleGroupId`,
-        );
-      }
-      const roomJwId =
-        asInt(firstChild(rooms, asInt(row.store_id) ?? -1)?.id) ??
-        asInt(row.roomId);
-      const key = scheduleKey(row, roomJwId);
-      const personId = asInt(row.personId);
-      const teacherJwId =
-        asInt(row.teacherId) ??
-        (personId == null
-          ? undefined
-          : teacherJwIdBySectionPerson.get(`${sectionJwId}:${personId}`));
-      if (personId != null && teacherJwId == null) {
-        throw new Error(
-          `Schedule for section jwId ${sectionJwId} personId ${personId} did not resolve to a teacherId`,
-        );
-      }
-      if (teacherJwId != null) {
-        addScheduleTeacherPair(sectionJwId, teacherJwId);
-      }
-      const existing = schedulesByKey.get(key);
-      if (existing == null) {
-        schedulesByKey.set(key, mapSchedule(row, teacherJwId, roomJwId));
-      } else {
-        mergeSchedule(existing, row, teacherJwId, roomJwId);
-      }
+  const schedules = new SchedulePlan();
+  let currentLesson: number | undefined;
+  for (const row of snapshot.iterateSchedulesByLesson()) {
+    const sectionJwId = asInt(row.lessonId);
+    if (sectionJwId == null || !importedSectionJwIds.has(sectionJwId)) continue;
+    if (sectionJwId !== currentLesson) {
+      if (currentLesson !== undefined)
+        schedules.addSection(currentLesson, schedulesByKey);
+      schedulesByKey.clear();
+      currentLesson = sectionJwId;
+    }
+    if (asInt(row.scheduleGroupId) == null) {
+      throw new Error(
+        `Schedule for Section jwId ${sectionJwId} is missing scheduleGroupId`,
+      );
+    }
+    const roomJwId = asInt(row.nestedRoomId) ?? asInt(row.roomId);
+    const key = scheduleKey(row, roomJwId);
+    const personId = asInt(row.personId);
+    const teacherJwId =
+      asInt(row.teacherId) ??
+      (personId == null
+        ? undefined
+        : teacherJwIdBySectionPerson.get(`${sectionJwId}:${personId}`));
+    if (personId != null && teacherJwId == null) {
+      throw new Error(
+        `Schedule for section jwId ${sectionJwId} personId ${personId} did not resolve to a teacherId`,
+      );
+    }
+    if (teacherJwId != null) {
+      addScheduleTeacherPair(sectionJwId, teacherJwId);
+    }
+    const existing = schedulesByKey.get(key);
+    if (existing == null) {
+      schedulesByKey.set(key, mapSchedule(row, teacherJwId, roomJwId));
+    } else {
+      mergeSchedule(existing, row, teacherJwId, roomJwId);
     }
   }
+  if (currentLesson !== undefined)
+    schedules.addSection(currentLesson, schedulesByKey);
 
   for (const lesson of scheduleLessons) {
     const sectionJwId = asInt(lesson.id);
@@ -281,7 +280,7 @@ export function loadScheduleData(
 
   return {
     scheduleGroups,
-    schedules: [...schedulesByKey.values()],
+    schedules,
     scheduleInfrastructureTeacherPairs: scheduleTeacherPairs,
   };
 }

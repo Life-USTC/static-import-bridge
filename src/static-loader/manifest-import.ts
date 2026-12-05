@@ -19,9 +19,14 @@ import {
 } from "./manifest";
 import { parseSnapshotGeneratedAt, sameSnapshotTime } from "./validation";
 
+const artifactChunkBytes = 256 * 1024;
+
 async function sha256File(path: string) {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of createReadStream(path, {
+    highWaterMark: artifactChunkBytes,
+  }))
+    hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -46,8 +51,19 @@ async function writeVerifiedArtifact(
     },
   });
   try {
-    const streams = gzip ? [source, createGunzip(), verify] : [source, verify];
-    await pipeline([...streams, createWriteStream(temporary)]);
+    const output = createWriteStream(temporary, {
+      highWaterMark: artifactChunkBytes,
+    });
+    if (gzip) {
+      await pipeline(
+        source,
+        createGunzip({ chunkSize: artifactChunkBytes }),
+        verify,
+        output,
+      );
+    } else {
+      await pipeline(source, verify, output);
+    }
     if (size !== expected.size || digest.digest("hex") !== expected.sha256) {
       throw new Error("Snapshot digest or size does not match manifest");
     }
@@ -95,12 +111,19 @@ export async function materializeManifestSnapshot(input: {
       throw new Error(`Snapshot download failed (HTTP ${response.status})`);
     }
     await writeVerifiedArtifact(
-      Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+      Readable.fromWeb(
+        response.body as unknown as import("node:stream/web").ReadableStream,
+      ),
       compressed,
       manifest.compressedSnapshot,
     );
   }
-  await writeVerifiedArtifact(createReadStream(compressed), raw, manifest.snapshot, true);
+  await writeVerifiedArtifact(
+    createReadStream(compressed, { highWaterMark: artifactChunkBytes }),
+    raw,
+    manifest.snapshot,
+    true,
+  );
   return raw;
 }
 
