@@ -72,16 +72,20 @@ export async function reconcileSectionPresence(
     active: number;
     retired: number;
     candidates: number[] | null;
+    reappearing: number[] | null;
   }>>(
     `SELECT count(*) FILTER (WHERE s."retiredAt" IS NULL)::int AS active,
             count(s."retiredAt")::int AS retired,
             array_agg(s.id ORDER BY s.id) FILTER (
               WHERE (s."retiredAt" IS NULL) <> (seen.id IS NOT NULL)
-            ) AS candidates
+            ) AS candidates,
+            array_agg(s.id) FILTER (
+              WHERE s."retiredAt" IS NOT NULL AND seen.id IS NOT NULL
+            ) AS reappearing
        FROM "Section" s
-       LEFT JOIN unnest($2::int[]) seen(id) ON seen.id = s."jwId"
+       LEFT JOIN unnest(string_to_array($2, ',')::int[]) seen(id) ON seen.id = s."jwId"
       WHERE s."semesterId" = ANY($1::int[])`,
-    scopedSemesterIds, seenSectionJwIds,
+    scopedSemesterIds, seenSectionJwIds.join(","),
   );
   const { active: activeBefore, retired: retiredBefore } = scope;
   const candidates = scope.candidates ?? [];
@@ -97,14 +101,14 @@ export async function reconcileSectionPresence(
        SELECT s.id, s."jwId", s."retiredAt"
          FROM "Section" s
         WHERE s.id = ANY($1::int[]) AND s."semesterId" = ANY($2::int[])
-          AND (s."retiredAt" IS NULL) <> (s."jwId" = ANY($3::int[]))
+          AND (s."retiredAt" IS NULL) <> (s.id = ANY($3::int[]))
         FOR UPDATE
      )
      UPDATE "Section" s
         SET "retiredAt" = CASE WHEN p."retiredAt" IS NULL THEN $4::timestamp END
        FROM previous p WHERE s.id = p.id
      RETURNING p.id, p."jwId", p."retiredAt"`,
-    candidates, scopedSemesterIds, seenSectionJwIds, input.observedAt,
+    candidates, scopedSemesterIds, scope.reappearing ?? [], input.observedAt,
   );
   const reactivatedSections = changed.filter(row => row.retiredAt !== null);
   const missingSections = changed.filter(row => row.retiredAt === null);
