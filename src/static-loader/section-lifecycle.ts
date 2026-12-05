@@ -7,10 +7,6 @@ type SectionPresenceTransaction = Pick<
   "$queryRawUnsafe"
 > & {
   auditLog: Pick<Prisma.TransactionClient["auditLog"], "createMany">;
-  section: Pick<
-    Prisma.TransactionClient["section"],
-    "count" | "findMany" | "updateMany"
-  >;
 };
 
 type SectionPresenceCounts = {
@@ -71,84 +67,47 @@ export async function reconcileSectionPresence(
     );
   }
 
-  const scopedWhere = { semesterId: { in: scopedSemesterIds } };
-  const activeBefore = await tx.section.count({
-    where: { ...scopedWhere, retiredAt: null },
-  });
-  const retiredBefore = await tx.section.count({
-    where: { ...scopedWhere, retiredAt: { not: null } },
-  });
-
-  // Keep the complete source identity set out of SQL bind parameters.
-  const seen = new Set(seenSectionJwIds);
-  let reactivatedSections = (
-    await tx.section.findMany({
-      where: {
-        ...scopedWhere,
-        retiredAt: { not: null },
-      },
-      select: { id: true, jwId: true, retiredAt: true },
-    })
-  ).filter((section) => seen.has(section.jwId));
-  let missingSections = (
-    await tx.section.findMany({
-      where: {
-        ...scopedWhere,
-        retiredAt: null,
-      },
-      select: { id: true, jwId: true },
-    })
-  ).filter((section) => !seen.has(section.jwId));
-
-  const stateChangeIds = uniqueSorted([
-    ...reactivatedSections.map((section) => section.id),
-    ...missingSections.map((section) => section.id),
-  ]);
-  if (stateChangeIds.length > 0) {
-    for (const ids of chunks(stateChangeIds, 1000)) {
-      await acquireSectionLifecycleAdvisoryLocks(tx, ids, "exclusive");
-    }
-    const lockedSections: Array<{
-      id: number;
-      jwId: number;
-      retiredAt: Date | null;
-    }> = [];
-    for (const ids of chunks(stateChangeIds, 1000)) {
-      lockedSections.push(
-        ...(await tx.section.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, jwId: true, retiredAt: true },
-        })),
-      );
-    }
-    const lockedById = new Map(
-      lockedSections.map((section) => [section.id, section] as const),
-    );
-    reactivatedSections = reactivatedSections.flatMap((section) => {
-      const locked = lockedById.get(section.id);
-      return locked?.retiredAt == null ? [] : [locked];
-    });
-    missingSections = missingSections.flatMap((section) => {
-      const locked = lockedById.get(section.id);
-      return locked?.retiredAt != null || locked == null ? [] : [locked];
-    });
+  // A single bind per set avoids the parameter limit on large snapshots.
+  const [scope] = await tx.$queryRawUnsafe<Array<{
+    active: number;
+    retired: number;
+    candidates: number[] | null;
+  }>>(
+    `SELECT count(*) FILTER (WHERE s."retiredAt" IS NULL)::int AS active,
+            count(s."retiredAt")::int AS retired,
+            array_agg(s.id ORDER BY s.id) FILTER (
+              WHERE (s."retiredAt" IS NULL) <> (seen.id IS NOT NULL)
+            ) AS candidates
+       FROM "Section" s
+       LEFT JOIN unnest($2::int[]) seen(id) ON seen.id = s."jwId"
+      WHERE s."semesterId" = ANY($1::int[])`,
+    scopedSemesterIds, seenSectionJwIds,
+  );
+  const { active: activeBefore, retired: retiredBefore } = scope;
+  const candidates = scope.candidates ?? [];
+  for (const ids of chunks(candidates, 1000)) {
+    await acquireSectionLifecycleAdvisoryLocks(tx, ids, "exclusive");
   }
 
-  for (const batch of chunks(reactivatedSections, 1000)) {
-    await tx.section.updateMany({
-      where: { id: { in: batch.map((section) => section.id) } },
-      data: { retiredAt: null },
-    });
-  }
-  for (const batch of chunks(missingSections, 1000)) {
-    await tx.section.updateMany({
-      where: {
-        id: { in: batch.map((section) => section.id) },
-        retiredAt: null,
-      },
-      data: { retiredAt: input.observedAt },
-    });
-  }
+  // Use a fresh statement snapshot after acquiring the subscription locks.
+  const changed = candidates.length === 0 ? [] : await tx.$queryRawUnsafe<
+    Array<{ id: number; jwId: number; retiredAt: Date | null }>
+  >(
+    `WITH previous AS MATERIALIZED (
+       SELECT s.id, s."jwId", s."retiredAt"
+         FROM "Section" s
+        WHERE s.id = ANY($1::int[]) AND s."semesterId" = ANY($2::int[])
+          AND (s."retiredAt" IS NULL) <> (s."jwId" = ANY($3::int[]))
+        FOR UPDATE
+     )
+     UPDATE "Section" s
+        SET "retiredAt" = CASE WHEN p."retiredAt" IS NULL THEN $4::timestamp END
+       FROM previous p WHERE s.id = p.id
+     RETURNING p.id, p."jwId", p."retiredAt"`,
+    candidates, scopedSemesterIds, seenSectionJwIds, input.observedAt,
+  );
+  const reactivatedSections = changed.filter(row => row.retiredAt !== null);
+  const missingSections = changed.filter(row => row.retiredAt === null);
 
   const observedAt = input.observedAt.toISOString();
   const auditRows: Prisma.AuditLogCreateManyInput[] = [
