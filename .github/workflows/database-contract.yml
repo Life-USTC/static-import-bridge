@@ -1,0 +1,62 @@
+name: Database contract
+on:
+  workflow_call:
+  schedule:
+    - cron: '40 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: life_ustc_test
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: --set=max_connections=250 --set=max_locks_per_transaction=256
+        ports: [5432:5432]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      FUNCTION_OWNER_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/life_ustc_test
+      DATABASE_URL: postgresql://life_ustc_runtime:runtime-test-password@127.0.0.1:5432/life_ustc_test
+      AUTH_DATABASE_URL: postgresql://life_ustc_auth_runtime:auth-runtime-test-password@127.0.0.1:5432/life_ustc_test
+      MAINTENANCE_DATABASE_URL: postgresql://life_ustc_maintenance_runtime:maintenance-runtime-test-password@127.0.0.1:5432/life_ustc_test
+      IMPORTER_DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
+      RLS_TEST_ENABLED: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: bridge
+      - id: pin
+        run: cat bridge/server-contract.env >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Life-USTC/server
+          ref: ${{ github.event_name == 'schedule' && 'main' || steps.pin.outputs.SERVER_CONTRACT_REF }}
+          path: schema
+      - name: Prepare Bridge suites with the Server database fixture
+        run: |
+          rm -rf schema/src/static-loader schema/tests/unit/static-loader schema/tests/bun
+          cp -R bridge/src/static-loader schema/src/
+          cp -R bridge/contract/tests/. schema/tests/
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: schema/.bun-version
+      - working-directory: schema
+        run: |
+          bun install --frozen-lockfile
+          bun run app:prepare
+          DATABASE_URL="$FUNCTION_OWNER_DATABASE_URL" bunx prisma migrate deploy
+          psql "$FUNCTION_OWNER_DATABASE_URL" -Xq --single-transaction -f tests/integration/fixtures/rls-runtime-bootstrap.sql
+          psql "$FUNCTION_OWNER_DATABASE_URL" -Xc 'CREATE DATABASE life_ustc_test_template TEMPLATE template0'
+          pg_dump --schema-only "$FUNCTION_OWNER_DATABASE_URL" | psql "${FUNCTION_OWNER_DATABASE_URL%/*}/life_ustc_test_template" -Xq -v ON_ERROR_STOP=1
+          export TEST_DATABASE_TEMPLATE=life_ustc_test_template
+          bunx vitest run tests/unit/static-loader
+          files=(../bridge/contract/tests/integration/*.test.ts)
+          bunx vitest run --config vitest.integration.config.ts --no-file-parallelism "${files[@]#../bridge/contract/}"
+          bun test tests/bun

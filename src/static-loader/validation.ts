@@ -90,6 +90,13 @@ export function parseSnapshotGeneratedAt(
   return parsed;
 }
 
+/** Compare RFC 3339 instants without dropping sub-millisecond digits. */
+export function sameSnapshotTime(a: string, b: string): boolean {
+  const fraction = (s: string) => /\.(\d+)/.exec(s)?.[1].slice(3).replace(/0+$/, "") ?? "";
+  return parseSnapshotGeneratedAt(a).getTime() === parseSnapshotGeneratedAt(b).getTime()
+    && fraction(a) === fraction(b);
+}
+
 function optionalNonNegativeIntegerMetadata(
   name: string,
   value: string | undefined,

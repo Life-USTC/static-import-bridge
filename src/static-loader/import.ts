@@ -80,6 +80,7 @@ import { Snapshot } from "./snapshot";
 import { loadTeachers } from "./teacher-plan";
 import {
   parseSnapshotGeneratedAt,
+  sameSnapshotTime,
   validateMappedSectionJwIds,
   validateSnapshotCompleteness,
 } from "./validation";
@@ -117,6 +118,9 @@ async function importSnapshot(
     );
   }
   const snapshotGeneratedAt = parseSnapshotGeneratedAt(metadata.generated_at);
+  if (config.manifestGeneratedAt && !sameSnapshotTime(metadata.generated_at, config.manifestGeneratedAt)) {
+    throw new Error("SQLite generation differs from the published manifest");
+  }
   const completeness = validateSnapshotCompleteness({
     metadata,
     semesterRows: snapshot.queryAll("catalog_teach_semester_list"),

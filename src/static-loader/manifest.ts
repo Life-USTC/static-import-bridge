@@ -56,11 +56,23 @@ export async function readStaticSnapshotManifest(
       `Snapshot manifest download failed (HTTP ${response.status})`,
     );
   }
-  const length = Number(response.headers.get("content-length") ?? "0");
-  if (length > 65_536) throw new Error("Snapshot manifest is too large");
-  const text = await response.text();
-  if (new TextEncoder().encode(text).length > 65_536) {
-    throw new Error("Snapshot manifest is too large");
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Empty snapshot manifest");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 65_536) {
+        await reader.cancel();
+        throw new Error("Snapshot manifest is too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
-  return staticSnapshotManifestSchema.parse(JSON.parse(text));
+  return staticSnapshotManifestSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
 }

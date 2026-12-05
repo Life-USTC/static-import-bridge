@@ -34,6 +34,7 @@ export async function purgePublicCatalogCaches(): Promise<EdgeCachePurgeResult> 
       {
         headers: { [PUBLIC_SSR_CACHE_PURGE_SECRET_HEADER]: secret },
         method: "POST",
+        redirect: "error",
       },
     );
   } catch {
@@ -44,6 +45,11 @@ export async function purgePublicCatalogCaches(): Promise<EdgeCachePurgeResult> 
     throw new Error(
       `Public catalog cache purge failed (HTTP ${response.status})`,
     );
+  }
+
+  const receipt = await response.json();
+  if (!Array.isArray(receipt?.purged) || !receipt.purged.includes(CATALOG_EDGE_CACHE_TAG)) {
+    throw new Error("Public catalog cache purge did not acknowledge the catalog tag");
   }
 
   return { ok: true, skipped: false as const };

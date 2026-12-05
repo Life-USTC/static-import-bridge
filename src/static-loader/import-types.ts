@@ -5,6 +5,7 @@ import type { SectionPresenceStats } from "./section-lifecycle";
 
 export type ImportConfig = {
   snapshotPath: string;
+  manifestGeneratedAt?: string;
   snapshotSha256: string;
   dryRun: boolean;
 };

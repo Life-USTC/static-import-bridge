@@ -14,11 +14,45 @@ The importer runs Bun in its low-memory mode, releases cached row graphs between
 
 The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
 
+## Testing and releasing across repositories
+
+| Change | Where it is exercised | Evidence |
+| --- | --- | --- |
+| Collection, partial-source retention and assembly | Static | Offline collectors, SQLite completeness, manifest and signed notification tests |
+| Mapping, generation checks and durable queue | Bridge | Go race tests and offline Bun cases against the image |
+| SQLite to PostgreSQL and cache acknowledgement | Bridge | Run that image against the pinned Server migrations and restricted grants; assert committed data, replay and an HTTP purge receipt |
+| Server schema or grant changes | Server | Verify application-facing database behavior and the actual cache endpoint using PostgreSQL fixtures |
+| Host packaging | Bridge | Extract Compose and units from the tested image and resolve both services against the candidate image |
+
+Bridge runs its database contract suite against its pinned Server checkout on PRs and against Server main on a daily schedule. Server CI has no importer dependency. For a schema addition, deploy a backward-compatible migration before advancing
+`server-contract.env` and releasing the importer. A breaking change needs a compatibility window that
+allows the previous importer to run during deployment and rollback. For a new
+snapshot format, deploy a reader compatible with both generations before
+switching the Static publisher. After rollout, follow one delivery through the
+queue, database and cache receipt below.
+
+## Following a publication
+
+Use the publisher run's delivery ID to find the row in the queue volume's
+`queue.sqlite` (table `deliveries`). HTTP 202 acknowledges durable enqueue.
+The worker checks the signed SHA and generation against the manifest before
+opening a database transaction. A mismatch retries with backoff up to five
+attempts. If Pages has moved on, the newer delivery or periodic reconciliation
+imports the current manifest. The old delivery can finish as failed.
+
+A successful delivery records the raw SHA, generation and outcome in
+`report_json`. `committed` wrote the generation; `unchanged` found it already
+applied. In production both require successful cache invalidation or an existing
+purge receipt. If the database committed but the purge failed, retrying the
+generation completes invalidation. Compare the raw SHA to the Server database's
+`StaticImportState` row with ID `global`. The webhook's `/healthz` shows queue
+counts; use worker logs for the failure reason and reconciliation results.
+
 ## Image releases and jp-2 deployment
 
 A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
 
-On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units. The installer extracts the statically linked Go executable from the release image for the host updater; no Go or Python installation is required on the host. For a pinned installation, pass `STATIC_IMPORT_IMAGE` to the installer as well.
+On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units. The installer extracts Compose, systemd units and the statically linked host updater from the same pulled image. An explicit image pin is persisted for both systemd services. Run the installer again for changes to these host files; the periodic updater replaces container images only. For releases predating bundled deployment files use their matching installer; no Go or Python installation is required on the host. For a pinned installation, pass `STATIC_IMPORT_IMAGE` to the installer as well.
 
 ```sh
 sudo docker pull ghcr.io/life-ustc/static-import-bridge:main

@@ -156,7 +156,7 @@ func TestSignedDeliveryThroughWorker(t *testing.T) {
 	if err != nil || counts["pending"] != 1 {
 		t.Fatalf("unexpected queue %v %v", counts, err)
 	}
-	worker := Worker{Queue: q, Import: func(context.Context, string, string) (json.RawMessage, error) {
+	worker := Worker{Queue: q, Import: func(context.Context, Delivery) (json.RawMessage, error) {
 		return json.RawMessage(`{"snapshot":{"sha256":"wrong","generatedAt":"2026-11-26T00:00:00Z"}}`), nil
 	}}
 	outcome, err := worker.Once(t.Context(), false)
@@ -166,7 +166,7 @@ func TestSignedDeliveryThroughWorker(t *testing.T) {
 	if err = q.db.Model(&Delivery{}).Where("id = ?", delivery().ID).Update("next_attempt_at", 0).Error; err != nil {
 		t.Fatal(err)
 	}
-	worker.Import = func(context.Context, string, string) (json.RawMessage, error) {
+	worker.Import = func(context.Context, Delivery) (json.RawMessage, error) {
 		return json.Marshal(map[string]any{"snapshot": map[string]string{"sha256": delivery().SnapshotSHA256, "generatedAt": "2026-11-26T08:00:00.000+08:00"}})
 	}
 	outcome, err = worker.Once(t.Context(), false)

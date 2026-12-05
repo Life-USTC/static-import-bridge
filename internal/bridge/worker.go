@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-type Importer func(context.Context, string, string) (json.RawMessage, error)
+type Importer func(context.Context, Delivery) (json.RawMessage, error)
 type Worker struct {
 	Queue    *Queue
 	Manifest string
@@ -30,10 +30,10 @@ func (w Worker) Once(ctx context.Context, reconcile bool) (string, error) {
 		if !reconcile {
 			return "idle", nil
 		}
-		_, err = w.Import(ctx, w.Manifest, "")
+		_, err = w.Import(ctx, Delivery{ManifestURL: w.Manifest})
 		return "reconciled", err
 	}
-	report, importErr := w.Import(ctx, d.ManifestURL, d.ID)
+	report, importErr := w.Import(ctx, *d)
 	// Keep interrupted work recoverable rather than consuming another retry on shutdown.
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -108,9 +108,10 @@ func runCommand(command *exec.Cmd) error {
 	return command.Run()
 }
 func NewImporter(root, queueDir, cacheDir string) Importer {
-	return func(parent context.Context, manifest, id string) (json.RawMessage, error) {
+	return func(parent context.Context, d Delivery) (json.RawMessage, error) {
 		ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 		defer cancel()
+		id := d.ID
 		if id == "" {
 			id = "reconcile"
 		}
@@ -124,7 +125,14 @@ func NewImporter(root, queueDir, cacheDir string) Importer {
 		defer os.Remove(reportPath)
 		command := exec.CommandContext(ctx, "bun", "--smol", "run", "src/static-loader/manifest-cli.ts")
 		command.Dir = root
-		command.Env = append(os.Environ(), "STATIC_SNAPSHOT_MANIFEST_URL="+manifest, "STATIC_SNAPSHOT_CACHE_DIR="+cacheDir, "STATIC_LOADER_STATS_FILE="+reportPath, "STATIC_LOADER_DRY_RUN=false")
+		command.Env = append(os.Environ(),
+			"STATIC_DELIVERY_SHA256="+d.SnapshotSHA256,
+			"STATIC_DELIVERY_GENERATED_AT="+d.GeneratedAt,
+			"STATIC_SNAPSHOT_MANIFEST_URL="+d.ManifestURL,
+			"STATIC_SNAPSHOT_CACHE_DIR="+cacheDir,
+			"STATIC_LOADER_STATS_FILE="+reportPath,
+			"STATIC_LOADER_DRY_RUN=false",
+		)
 		if err := runCommand(command); err != nil {
 			return nil, fmt.Errorf("import process failed: %w", err)
 		}

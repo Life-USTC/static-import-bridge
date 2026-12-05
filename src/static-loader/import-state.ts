@@ -65,6 +65,9 @@ export async function assertStaticImportStateAllowsSnapshot(
       `Refusing to import snapshot generated at ${input.observedAt.toISOString()} because the last committed snapshot was generated at ${current.snapshotGeneratedAt.toISOString()}`,
     );
   }
+  if (input.snapshotSha256 === current.snapshotSha256 && incomingTime !== currentTime) {
+    throw new Error("Snapshot generation differs from the committed identity for this SHA-256");
+  }
   if (
     incomingTime === currentTime &&
     input.snapshotSha256 !== current.snapshotSha256

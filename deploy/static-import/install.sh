@@ -4,7 +4,6 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "install.sh must run as root" >&2
   exit 1
 fi
-source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 config_dir=/etc/life-ustc-static-import
 
 docker compose version >/dev/null
@@ -16,18 +15,39 @@ for name in webhook importer; do
 done
 # Extract the statically linked updater from the same published runtime image.
 # Set STATIC_IMPORT_IMAGE explicitly when installing a pinned release.
-image=${STATIC_IMPORT_IMAGE:-ghcr.io/life-ustc/static-import-bridge:main}
+default_image=ghcr.io/life-ustc/static-import-bridge:main
+pin="$config_dir/image.env"
+image=${STATIC_IMPORT_IMAGE:-}
+if [ -z "$image" ] && [ -f "$pin" ]; then
+  image=$(sed -n 's/^STATIC_IMPORT_IMAGE=//p' "$pin")
+fi
+image=${image:-$default_image}
+stage=$(mktemp -d "$config_dir/install.XXXXXX")
+container=
+cleanup() {
+  if [ -n "$container" ]; then docker rm "$container" >/dev/null; fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
 docker pull "$image"
 container=$(docker create --entrypoint /bin/true "$image")
-trap 'docker rm "$container" >/dev/null; rm -f "$config_dir/static-import-bridge.new"' EXIT HUP INT TERM
-docker cp "$container:/usr/local/bin/static-import-bridge" "$config_dir/static-import-bridge.new"
-chown 0:0 "$config_dir/static-import-bridge.new"
-chmod 755 "$config_dir/static-import-bridge.new"
+docker cp "$container:/usr/share/static-import/." "$stage/"
+docker cp "$container:/usr/local/bin/static-import-bridge" "$stage/static-import-bridge"
+STATIC_IMPORT_IMAGE="$image" docker compose -f "$stage/compose.yml" config --no-env-resolution --quiet
+install -m 755 "$stage/static-import-bridge" "$config_dir/static-import-bridge.new"
 mv "$config_dir/static-import-bridge.new" "$config_dir/static-import-bridge"
-install -m 644 "$source_dir/compose.yml" "$config_dir/compose.yml"
+install -m 644 "$stage/compose.yml" "$config_dir/compose.yml"
 for unit in static-import.service static-import-update.service static-import-update.timer; do
-  install -m 644 "$source_dir/$unit" "/etc/systemd/system/$unit"
+  install -m 644 "$stage/$unit" "/etc/systemd/system/$unit"
 done
+if [ -n "${STATIC_IMPORT_IMAGE:-}" ]; then
+  if [ -f "$pin" ]; then
+    sed '/^STATIC_IMPORT_IMAGE=/d' "$pin" > "$stage/image.env"
+  fi
+  printf 'STATIC_IMPORT_IMAGE=%s\n' "$image" >> "$stage/image.env"
+  chmod 600 "$stage/image.env"
+  mv "$stage/image.env" "$pin"
+fi
 systemctl daemon-reload
 systemctl enable static-import.service static-import-update.timer
 printf '%s\n' 'Configure both env files, then run: systemctl start static-import.service static-import-update.timer'

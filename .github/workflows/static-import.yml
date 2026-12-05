@@ -56,7 +56,21 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           load: true
-      - name: Test retained profile documents
+      - name: Verify bundled production deployment
+        shell: bash
+        run: |
+          stage=$(mktemp -d)
+          container=$(docker create life-ustc-static-import:ci)
+          trap 'docker rm "$container" >/dev/null; rm -rf "$stage"' EXIT
+          docker cp "$container:/usr/share/static-import/." "$stage/"
+          touch "$stage/webhook.env" "$stage/importer.env"
+          images=$(STATIC_IMPORT_CONFIG_DIR="$stage" STATIC_IMPORT_IMAGE=life-ustc-static-import:ci \
+            docker compose -f "$stage/compose.yml" config --images | sort -u)
+          test "$images" = life-ustc-static-import:ci
+          for unit in static-import.service static-import-update.service static-import-update.timer; do
+            test -s "$stage/$unit"
+          done
+      - name: Test importer mapping and snapshot contracts
         run: |
           docker run --rm --network none \
             -v "$PWD/tests:/app/tests:ro,Z" \
