@@ -62,6 +62,8 @@ export async function worker(
             throw new Error("cache purge failed");
           if (d) queue.finish(d.id, "", report);
           console.log("static import:", report.outcome);
+          // A long-lived worker can release the completed plan while idle.
+          if (report.outcome === "committed") Bun.gc(true);
         }
       } catch (error) {
         console.error("static import failed:", error);

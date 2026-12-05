@@ -142,7 +142,7 @@ function readProfiles<T extends Profile>(
       const key = identityKey(profile);
       const known = combined.get(profile.jwId);
       const owner = owners.get(key);
-      const payload = JSON.parse(profile.payloadJson);
+      const payload = known && JSON.parse(profile.payloadJson);
       const preferred = known && JSON.parse(known.payloadJson);
       if (
         blockedIds.has(profile.jwId) ||
