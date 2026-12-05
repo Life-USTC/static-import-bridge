@@ -1,0 +1,63 @@
+package snapshot
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestReadOnlyStreamingFixture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot with space.sqlite")
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("../../tests/fixtures/static-loader-snapshot.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(string(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	db, err := OpenDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	metadata, err := db.Metadata(t.Context())
+	if err != nil || metadata["schema_version"] != "6" {
+		t.Fatalf("%v %v", metadata, err)
+	}
+	count := 0
+	if err = db.Each(t.Context(), "catalog_teach_semester_list", func(row Row) error {
+		count++
+		if row["nameZh"] != "Fixture semester" {
+			t.Fatal(row)
+		}
+		return nil
+	}); err != nil || count != 1 {
+		t.Fatalf("rows %d: %v", count, err)
+	}
+	if err = db.db.Exec("DELETE FROM metadata").Error; err == nil {
+		t.Fatal("snapshot allowed write")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = db.Each(ctx, "metadata", func(Row) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	stop := errors.New("stop iteration")
+	if err = db.Each(t.Context(), "metadata", func(Row) error { return stop }); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	if _, err = db.Metadata(t.Context()); err != nil {
+		t.Fatalf("cursor not released: %v", err)
+	}
+	if err = db.Each(t.Context(), `metadata"; DROP TABLE metadata`, func(Row) error { return nil }); err == nil {
+		t.Fatal("invalid identifier accepted")
+	}
+}
