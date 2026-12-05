@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { importGroupDigest } from "../src/static-loader/import-groups";
+import { importGroupDigest, profilesInJsonOrder } from "../src/static-loader/import-groups";
 import { compactProfile } from "../src/static-loader/compact-profile";
 
 function previousDigest(collections: unknown[][]) {
@@ -26,4 +26,10 @@ test("bounded sorting preserves existing digests including long prefix ties", ()
   expect(importGroupDigest(collections)).toBe(previousDigest(collections));
   expect(importGroupDigest(collections.map((rows) => [...rows].reverse())))
     .toBe(previousDigest(collections));
+});
+
+test("official profiles retain the existing digest across ID prefix boundaries", () => {
+  const profiles = [100, 11, 2, 1, 10].map(jwId =>
+    compactProfile({ jwId, code: String(jwId), payloadJson: "课程".repeat(5000) }));
+  expect(importGroupDigest([profilesInJsonOrder(profiles)])).toBe(previousDigest([profiles]));
 });

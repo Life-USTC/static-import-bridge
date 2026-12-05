@@ -2,30 +2,47 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "../generated/prisma-node/client";
 import { STATIC_IMPORT_TRANSFORM_REVISION } from "./import-state";
 
+// Both official profile mappers serialize jwId first, and the merge guarantees
+// unique positive IDs. The comma also orders prefix IDs (1 before 10).
+export function profilesInJsonOrder<T extends { jwId: number }>(profiles: readonly T[]) {
+  const ordered = profiles.map(profile => ({ key: String(profile.jwId) + ",", profile }));
+  ordered.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  return { orderedProfiles: ordered.map(entry => entry.profile) };
+}
+
 /** Hash mapped values, not SQLite row IDs, fetch receipts or timestamps. */
 export function importGroupDigest(
-  collections: readonly (readonly unknown[])[],
+  collections: readonly (readonly unknown[] | { orderedProfiles: readonly unknown[] })[],
 ): string {
   const hash = createHash("sha256");
   for (const rows of collections) {
     hash.update("[");
+    if ("orderedProfiles" in rows) {
+      for (const profile of rows.orderedProfiles)
+        hash.update(JSON.stringify(profile)).update("\n");
+      hash.update("]");
+      continue;
+    }
     // Sort by a copied prefix, resolving ties with the complete serialization.
     // Holding every serialized official profile at once duplicates hundreds
     // of MB. UTF-16 preserves JavaScript's string ordering, including surrogates.
-    const ordered = rows.map((row) => ({
-      row,
-      prefix: Buffer.from(JSON.stringify(row).slice(0, 256), "utf16le")
-        .toString("utf16le"),
-    }));
+    const ordered = rows.map((row) => {
+      const json = JSON.stringify(row);
+      if (json.length <= 256) return { key: json, complete: true, row };
+      const key = Buffer.from(json.slice(0, 256), "utf16le").toString("utf16le");
+      return { key, complete: false, row };
+    });
     ordered.sort((left, right) => {
-      if (left.prefix < right.prefix) return -1;
-      if (left.prefix > right.prefix) return 1;
+      if (left.key < right.key) return -1;
+      if (left.key > right.key) return 1;
+      if (left.complete) return right.complete ? 0 : -1;
+      if (right.complete) return 1;
       const first = JSON.stringify(left.row);
       const second = JSON.stringify(right.row);
       return first < second ? -1 : first > second ? 1 : 0;
     });
-    for (const { row } of ordered)
-      hash.update(JSON.stringify(row)).update("\n");
+    for (const entry of ordered)
+      hash.update(entry.complete ? entry.key : JSON.stringify(entry.row)).update("\n");
     hash.update("]");
   }
   return hash.digest("hex");

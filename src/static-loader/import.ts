@@ -26,6 +26,7 @@ import {
 import {
   changedImportGroups,
   importGroupDigest,
+  profilesInJsonOrder,
   previousSectionRevisionTracked,
   semesterImportDigests,
 } from "./import-groups";
@@ -266,8 +267,8 @@ async function importSnapshot(
   groupDigests.set(
     "official-profiles",
     importGroupDigest([
-      officialProfiles.courses,
-      officialProfiles.sections,
+      profilesInJsonOrder(officialProfiles.courses),
+      profilesInJsonOrder(officialProfiles.sections),
       courses.map(({ jwId, code }) => [jwId, code]),
       sections.map(({ jwId, code, courseJwId, semesterCode }) => [
         jwId,
@@ -310,6 +311,9 @@ async function importSnapshot(
   groupDigests.set(sectionCoreGroup, importGroupDigest([[...groupDigests]]));
   const youngEvents = loadYoungEvents(snapshot);
   const youngSyncedAt = youngSnapshotSyncedAt(snapshot);
+  // All SQLite reads are complete. Drop source rows before database batches.
+  snapshot.clearCachedRows();
+  Bun.gc(true);
   const plannedRecordCounts: ImportRecordCounts = {
     semesters: semesters.length,
     departments: departments.length + departmentPlaceholders.length,
