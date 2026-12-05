@@ -69,6 +69,7 @@ import {
   sameSnapshotTime,
   validateSnapshotCompleteness,
 } from "./validation";
+import { loadYoungOrganizationNames } from "./young-organizations";
 import { loadYoungEvents, youngSnapshotSyncedAt } from "./young-plan";
 
 export { upsertAdminClasses } from "./import-infrastructure";
@@ -217,6 +218,7 @@ async function importSnapshot(
   const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
   const youngEvents = loadYoungEvents(snapshot);
   const youngSyncedAt = youngSnapshotSyncedAt(snapshot);
+  const youngNames = youngSyncedAt ? loadYoungOrganizationNames(snapshot) : [];
   snapshot.clearCachedRows();
   Bun.gc(true);
   const plannedRecordCounts = {
@@ -476,7 +478,7 @@ async function importSnapshot(
     const importedYoungSyncedAt =
       youngEvents == null
         ? undefined
-        : await step(syncYoungSnapshot, tx, youngEvents, youngSyncedAt);
+        : await step(syncYoungSnapshot, tx, youngEvents, youngSyncedAt, youngNames);
     const databaseRecordCounts = await step(countStats, tx);
     sectionPresenceStats = await step(reconcileSectionPresence, tx, {
       observedAt,
