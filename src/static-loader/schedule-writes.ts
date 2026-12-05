@@ -1,5 +1,5 @@
 import type { Prisma } from "../generated/prisma-node/client";
-import { bulkUpdate, type ColumnValue, chunks } from "./database-writes";
+import { chunks } from "./database-writes";
 import { type ScheduleBuild, scheduleKey } from "./mappers";
 import { requiredId } from "./required-id";
 
@@ -20,24 +20,6 @@ const SCHEDULE_COLUMNS = [
   "sectionId",
   "scheduleGroupId",
 ] as const;
-
-const SCHEDULE_COLUMN_TYPES = [
-  "float8",
-  "date",
-  "int",
-  "int",
-  "int",
-  "text",
-  "text",
-  "text",
-  "int",
-  "boolean",
-  "int",
-  "int",
-  "int",
-  "int",
-  "int",
-];
 
 type ScheduleValues = Pick<
   Prisma.ScheduleUncheckedCreateInput,
@@ -116,6 +98,7 @@ export async function writeSchedules(
 
   const existingRows = await tx.schedule.findMany({
     where: { sectionId: { in: sectionDbIds } },
+    orderBy: { id: "asc" },
   });
 
   const existingByKey = new Map<string, (typeof existingRows)[number]>();
@@ -126,124 +109,146 @@ export async function writeSchedules(
     else existingByKey.set(key, row);
   }
 
-  const desiredKeys = new Set(resolved.map((schedule) => schedule.key));
   const inserts: ResolvedSchedule[] = [];
-  const updates: Array<{ id: number; values: ColumnValue[] }> = [];
+  const retained = new Map<number, ResolvedSchedule>();
   for (const schedule of resolved) {
     const existing = existingByKey.get(schedule.key);
-    if (existing == null) inserts.push(schedule);
-    else if (!scheduleRowMatches(existing, schedule)) {
-      updates.push({ id: existing.id, values: scheduleColumnValues(schedule) });
+    if (!existing) {
+      inserts.push(schedule);
+      continue;
+    }
+    retained.set(existing.id, schedule);
+    existingByKey.delete(schedule.key);
+    if (!scheduleRowMatches(existing, schedule)) {
+      await tx.schedule.update({
+        where: { id: existing.id },
+        data: scheduleData(schedule),
+      });
     }
   }
-  for (const [key, row] of existingByKey) {
-    if (!desiredKeys.has(key)) staleIds.push(row.id);
-  }
-
+  for (const { id } of existingByKey.values()) staleIds.push(id);
   for (const ids of chunks(staleIds, 1000)) {
     await tx.schedule.deleteMany({ where: { id: { in: ids } } });
   }
-  await bulkUpdate(
-    tx,
-    "Schedule",
-    [...SCHEDULE_COLUMNS],
-    SCHEDULE_COLUMN_TYPES,
-    updates,
-  );
-  // Assign IDs once inside PostgreSQL so teacher links can be inserted without
-  // fetching and reconstructing keys for every newly created schedule.
-  const names = SCHEDULE_COLUMNS.map((column) => `"${column}"`).join(", ");
-  const types = SCHEDULE_COLUMNS.map(
-    (column, i) => `"${column}" ${SCHEDULE_COLUMN_TYPES[i]}`,
-  ).join(", ");
+
   for (const batch of chunks(inserts, 1000)) {
-    const payload = batch.map((schedule) => ({
-      ...scheduleCreateData(schedule),
-      teachers: schedule.teacherParticipations.map((p) => ({
-        id: requiredId(
-          teacherMap,
-          p.teacherJwId,
-          `Teacher jwId ${p.teacherJwId} for Schedule ${schedule.key}`,
-        ),
-        periods: p.periods,
-        exerciseClass: p.exerciseClass,
-      })),
-    }));
-    await tx.$executeRawUnsafe(
-      `WITH input AS MATERIALIZED (
-         SELECT nextval(pg_get_serial_sequence('"Schedule"', 'id'))::int AS id, r.*
-         FROM jsonb_to_recordset($1::jsonb) r(${types}, teachers jsonb)
-       ), inserted AS (
-         INSERT INTO "Schedule" (id, ${names}) SELECT id, ${names} FROM input RETURNING id
-       )
-       INSERT INTO "_ScheduleTeachers" ("A", "B", periods, "exerciseClass")
-       SELECT inserted.id, t.id, t.periods, t."exerciseClass"
-       FROM inserted JOIN input USING (id)
-       CROSS JOIN LATERAL jsonb_to_recordset(input.teachers)
-           AS t(id int, periods float8, "exerciseClass" boolean)`,
-      JSON.stringify(payload),
-    );
+    const byValues = new Map<string, ResolvedSchedule[]>();
+    for (const schedule of batch) {
+      const key = storedValuesKey(schedule);
+      const matches = byValues.get(key) ?? [];
+      matches.push(schedule);
+      byValues.set(key, matches);
+    }
+    const inserted = await tx.schedule.createManyAndReturn({
+      data: batch.map(scheduleData),
+    });
+    if (inserted.length !== batch.length)
+      throw new Error("Not all new schedules were returned");
+    // Prisma does not guarantee output order. Correlate by persisted values,
+    // including normalizing dates to the precision of PostgreSQL DATE.
+    const teachers = inserted.flatMap((row) => {
+      const schedule = byValues.get(storedValuesKey(row))?.pop();
+      if (!schedule) throw new Error(`Unexpected inserted schedule ${row.id}`);
+      return teacherRows(row.id, schedule, teacherMap);
+    });
+    await createTeachers(tx, teachers);
   }
 
-  for (const batch of chunks(
-    resolved.filter((schedule) => existingByKey.has(schedule.key)),
-    1000,
-  )) {
-    const scopeIds: number[] = [];
-    const participations: Array<{
-      A: number;
-      B: number;
-      periods: number | null;
-      exerciseClass: boolean | null;
-    }> = [];
-    for (const schedule of batch) {
-      const scheduleId = existingByKey.get(schedule.key)!.id;
-      scopeIds.push(scheduleId);
-      for (const participation of schedule.teacherParticipations) {
-        const teacherId = requiredId(
-          teacherMap,
-          participation.teacherJwId,
-          `Teacher jwId ${participation.teacherJwId} for Schedule ${schedule.key}`,
-        );
-        participations.push({
-          A: scheduleId,
-          B: teacherId,
-          periods: participation.periods ?? null,
-          exerciseClass: participation.exerciseClass ?? null,
+  for (const ids of chunks([...retained.keys()], 1000)) {
+    const current = await tx.scheduleTeacher.findMany({
+      where: { scheduleId: { in: ids } },
+    });
+    const desired = new Map(
+      ids
+        .flatMap((id) => teacherRows(id, retained.get(id)!, teacherMap))
+        .map((row) => [teacherKey(row), row]),
+    );
+    const stale: Prisma.ScheduleTeacherWhereInput[] = [];
+    for (const row of current) {
+      const key = teacherKey(row);
+      const next = desired.get(key);
+      const where = {
+        scheduleId_teacherId: {
+          scheduleId: row.scheduleId,
+          teacherId: row.teacherId,
+        },
+      };
+      if (!next) {
+        stale.push(where.scheduleId_teacherId);
+        continue;
+      }
+      desired.delete(key);
+      if (
+        row.periods !== next.periods ||
+        row.exerciseClass !== next.exerciseClass
+      ) {
+        await tx.scheduleTeacher.update({
+          where,
+          data: {
+            periods: next.periods,
+            exerciseClass: next.exerciseClass,
+          },
         });
       }
     }
-    const payload = JSON.stringify(participations);
-    await tx.$executeRawUnsafe(
-      `DELETE FROM "_ScheduleTeachers" AS target
-       WHERE target."A" = ANY($1::int[]) AND NOT EXISTS (
-         SELECT 1 FROM jsonb_to_recordset($2::jsonb) AS desired("A" int, "B" int)
-         WHERE desired."A" = target."A" AND desired."B" = target."B"
-       )`,
-      scopeIds,
-      payload,
-    );
-    await tx.$executeRawUnsafe(
-      `INSERT INTO "_ScheduleTeachers" ("A", "B", "periods", "exerciseClass")
-       SELECT "A", "B", "periods", "exerciseClass"
-       FROM jsonb_to_recordset($1::jsonb)
-         AS desired("A" int, "B" int, "periods" float8, "exerciseClass" boolean)
-       ON CONFLICT ("A", "B") DO UPDATE SET
-         "periods" = EXCLUDED."periods", "exerciseClass" = EXCLUDED."exerciseClass"
-       WHERE ROW("_ScheduleTeachers"."periods", "_ScheduleTeachers"."exerciseClass")
-         IS DISTINCT FROM ROW(EXCLUDED."periods", EXCLUDED."exerciseClass")`,
-      payload,
-    );
+    for (const pairs of chunks(stale, 250)) {
+      await tx.scheduleTeacher.deleteMany({ where: { OR: pairs } });
+    }
+    await createTeachers(tx, [...desired.values()]);
   }
 }
 
-function scheduleColumnValues(schedule: ResolvedSchedule): ColumnValue[] {
-  return SCHEDULE_COLUMNS.map((column) => schedule[column]);
+async function createTeachers(
+  tx: Prisma.TransactionClient,
+  rows: Prisma.ScheduleTeacherCreateManyInput[],
+) {
+  for (const data of chunks(rows, 1000))
+    await tx.scheduleTeacher.createMany({ data });
 }
 
-function scheduleCreateData(schedule: ResolvedSchedule) {
+function teacherRows(
+  scheduleId: number,
+  schedule: ResolvedSchedule,
+  teachers: Map<number, number>,
+) {
+  return schedule.teacherParticipations.map((p) => ({
+    scheduleId,
+    teacherId: requiredId(
+      teachers,
+      p.teacherJwId,
+      `Teacher jwId ${p.teacherJwId} for Schedule ${schedule.key}`,
+    ),
+    periods: p.periods ?? null,
+    exerciseClass: p.exerciseClass ?? null,
+  }));
+}
+
+function teacherKey(row: { scheduleId: number; teacherId: number }) {
+  return `${row.scheduleId}:${row.teacherId}`;
+}
+
+function scheduleData(schedule: ResolvedSchedule) {
   const { key: _key, teacherParticipations: _teachers, ...data } = schedule;
-  return data;
+  return {
+    ...data,
+    date: data.date ?? null,
+    experiment: data.experiment ?? null,
+    customPlace: data.customPlace ?? null,
+    lessonType: data.lessonType ?? null,
+    exerciseClass: data.exerciseClass ?? null,
+    roomId: data.roomId ?? null,
+  };
+}
+
+function storedValuesKey(row: ScheduleValues) {
+  return JSON.stringify(
+    SCHEDULE_COLUMNS.map((column) => {
+      const value = row[column];
+      return value instanceof Date
+        ? value.toISOString().slice(0, 10)
+        : (value ?? null);
+    }),
+  );
 }
 
 function scheduleRowKey(row: Prisma.ScheduleGetPayload<object>): string {
@@ -251,7 +256,6 @@ function scheduleRowKey(row: Prisma.ScheduleGetPayload<object>): string {
     {
       ...row,
       lessonId: row.sectionId,
-      scheduleGroupId: row.scheduleGroupId,
       date: row.date == null ? undefined : formatLocalDate(row.date),
     },
     row.roomId ?? undefined,
