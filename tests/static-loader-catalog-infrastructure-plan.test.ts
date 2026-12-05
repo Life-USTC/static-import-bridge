@@ -24,6 +24,7 @@ function fakeSnapshot(tables: Record<string, SnapshotRow[]>): Snapshot {
           roomType: child("_roomType", room), semester: asInt(room.semester_id) ?? 0 };
       }
     },
+    iterateAll: (table: string) => tables[table] ?? [],
     queryAll: (table: string) => tables[table] ?? [],
     queryGrouped: (table: string, parentColumn = "parent_store_id") => {
       const grouped = new Map<number, SnapshotRow[]>();

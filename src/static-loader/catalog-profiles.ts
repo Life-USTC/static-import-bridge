@@ -8,8 +8,9 @@ export {
   upsertOfficialProfiles,
 } from "./catalog-profile-writes";
 
-const COURSE_TABLE = "catalog_teach_course_infos";
-const SECTION_TABLE = "catalog_teach_lesson_infos";
+const courseTables = ["catalog_teach_course_infos", "jw_catalog_course_infos"];
+const sectionTables = ["catalog_teach_lesson_infos", "jw_catalog_lesson_infos"];
+export const profileTables = [...courseTables, ...sectionTables];
 type ProfileSnapshot = Pick<Snapshot, "hasTable" | "iterateAll">;
 
 type Profile = {
@@ -111,7 +112,9 @@ function readProfiles<T extends Profile>(
     const seen = new Set<number>();
     const byKey = new Map<string, number>();
     const invalid = new Set<number>();
+    let batchSize = 0;
     for (const row of snapshot.iterateAll(table)) {
+      if (++batchSize % 8192 === 0) Bun.gc(true);
       const profile = mapper(row);
       if (!profile) {
         const id = jwId(row.id);
@@ -138,6 +141,7 @@ function readProfiles<T extends Profile>(
     // Validate identities first, then stream documents instead of retaining two
     // full source payload maps alongside the merged profiles.
     for (const row of snapshot.iterateAll(table)) {
+      if (++batchSize % 8192 === 0) Bun.gc(true);
       const profile = mapper(row);
       if (!profile || invalid.has(profile.jwId)) continue;
       const key = identityKey(profile);
@@ -196,13 +200,13 @@ export function loadCatalogProfiles(
 ): CatalogProfiles {
   const courses = readProfiles(
     snapshot,
-    [COURSE_TABLE, "jw_catalog_course_infos"],
+    courseTables,
     officialCourse,
     (profile) => profile.code,
   );
   const sections = readProfiles(
     snapshot,
-    [SECTION_TABLE, "jw_catalog_lesson_infos"],
+    sectionTables,
     officialSection,
     (profile) => `${profile.semesterJwId}:${profile.jwId}`,
   );

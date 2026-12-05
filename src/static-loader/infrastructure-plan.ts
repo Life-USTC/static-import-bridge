@@ -1,7 +1,6 @@
 import { selectLatestAdminClasses } from "./admin-class-selection";
 import { selectCampuses } from "./campus-selection";
 import {
-  type AdminClassBuild,
   firstChild,
   mapAdminClass,
   mapBuilding,
@@ -25,7 +24,8 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
       yield {
         semesterCode: source.semester,
         room,
-        building: source.building && mapBuilding(source.building, source.campus),
+        building:
+          source.building && mapBuilding(source.building, source.campus),
         campus: source.campus && mapCampus(source.campus),
         roomType: source.roomType && mapRoomType(source.roomType),
       };
@@ -49,11 +49,12 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
   );
 
   const scheduleLessonByJwId = new Map<number, SnapshotRow>();
-  for (const row of snapshot.queryAll(
+  for (const row of snapshot.iterateAll(
     "jw_ws_schedule_table_datum_result_lessonList",
   )) {
     const jwId = asInt(row.id);
-    if (jwId != null) scheduleLessonByJwId.set(jwId, row);
+    if (jwId != null)
+      scheduleLessonByJwId.set(jwId, { campusId: row.campusId });
   }
   const catalogCampuses = snapshot.queryGrouped(
     "catalog_teach_lesson_list_for_teach_campus",
@@ -77,17 +78,14 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
     }
   }
 
-  const adminClassOccurrences: Array<{
-    semesterCode: number;
-    adminClass: AdminClassBuild;
-  }> = [];
-  for (const row of snapshot.queryAll(
-    "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
-  )) {
-    const adminClass = mapAdminClass(row);
-    const semesterCode = asInt(row.semester_id);
-    if (adminClass != null && semesterCode != null) {
-      adminClassOccurrences.push({ semesterCode, adminClass });
+  function* adminClasses() {
+    for (const row of snapshot.iterateAll(
+      "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
+    )) {
+      const adminClass = mapAdminClass(row);
+      const semesterCode = asInt(row.semester_id);
+      if (adminClass && semesterCode != null)
+        yield { semesterCode, adminClass };
     }
   }
 
@@ -96,6 +94,6 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
     roomTypes: selectedRoomTypes,
     buildings: selectedBuildings,
     rooms,
-    adminClasses: selectLatestAdminClasses(adminClassOccurrences),
+    adminClasses: selectLatestAdminClasses(adminClasses()),
   };
 }

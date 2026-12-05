@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { asInt, type SnapshotRow } from "./snapshot-values";
 
@@ -11,11 +13,12 @@ export {
 } from "./snapshot-values";
 
 export class Snapshot {
+  readonly readTables = new Set<string>();
   private readonly db: Database;
   private readonly rowsByTable = new Map<string, SnapshotRow[]>();
   private readonly rowsByParent = new Map<string, Map<number, SnapshotRow[]>>();
 
-  constructor(path: string) {
+  constructor(private readonly path: string) {
     this.db = new Database(path, { readonly: true });
     this.db.run("PRAGMA temp_store = FILE");
   }
@@ -40,7 +43,79 @@ export class Snapshot {
     }
   }
 
+  /** Hash the authenticated snapshot's table pages in physical order. A repack
+   * can cause an extra import. Equality requires matching schema, page numbers
+   * and every byte, including overflow pages containing large documents. */
+  fingerprint(names: readonly string[]): string | undefined {
+    const file = openSync(this.path, "r");
+    try {
+      const hash = createHash("sha256");
+      const schema = this.db.query(
+        "SELECT type, rootpage, sql FROM sqlite_schema WHERE name=?",
+      );
+      const tables = [...new Set(names)].sort();
+      for (const name of tables) {
+        const row = schema.get(name) as {
+          type: string;
+          rootpage: number;
+          sql: string;
+        } | null;
+        if (row && (row.type !== "table" || !row.rootpage)) return;
+        hash.update(JSON.stringify([name, row]));
+      }
+      const { page_size: pageSize } = this.db
+        .query("PRAGMA page_size")
+        .get() as { page_size: number };
+      hash.update(
+        JSON.stringify([pageSize, this.db.query("PRAGMA encoding").get()]),
+      );
+      const pages = this.db.query(
+        `SELECT pageno FROM main.dbstat('main') WHERE name IN (${tables.map(() => "?").join(",")}) ORDER BY pageno`,
+      );
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      let loadedAt = -1,
+        loaded = 0,
+        first = 0,
+        last = 0;
+      const flush = () => {
+        if (!first) return;
+        hash.update(JSON.stringify([first, last]));
+        let offset = (first - 1) * pageSize;
+        const end = last * pageSize;
+        while (offset < end) {
+          if (offset < loadedAt || offset >= loadedAt + loaded) {
+            loadedAt = offset;
+            loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
+            if (!loaded) throw new Error("Incomplete SQLite page");
+          }
+          const size = Math.min(end - offset, loadedAt + loaded - offset);
+          hash.update(
+            buffer.subarray(offset - loadedAt, offset - loadedAt + size),
+          );
+          offset += size;
+        }
+      };
+      for (const { pageno } of pages.iterate(...tables) as Iterable<{
+        pageno: number;
+      }>) {
+        if (pageno !== last + 1 || !first) {
+          flush();
+          first = pageno;
+        }
+        last = pageno;
+      }
+      flush();
+      return hash.digest("hex");
+    } catch {
+      // An unsupported SQLite build or layout takes the normal mapping path.
+      return undefined;
+    } finally {
+      closeSync(file);
+    }
+  }
+
   metadata(): Record<string, string> {
+    this.readTables.add("metadata");
     const rows = this.db
       .query("SELECT key, value FROM metadata")
       .all() as Array<{ key: string; value: string }>;
@@ -52,6 +127,7 @@ export class Snapshot {
   }
 
   queryAll(tableName: string): SnapshotRow[] {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const cached = this.rowsByTable.get(tableName);
     if (cached != null) return cached;
@@ -63,6 +139,7 @@ export class Snapshot {
   }
 
   *iterateAll(tableName: string): Generator<SnapshotRow> {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     yield* this.db
       .query(`SELECT * FROM "${tableName}"`)
@@ -70,6 +147,7 @@ export class Snapshot {
   }
 
   rowCount(tableName: string): number {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const row = this.db
       .query(`SELECT COUNT(*) AS count FROM "${tableName}"`)
@@ -81,6 +159,7 @@ export class Snapshot {
    * each snapshot before using the direct lookup. Older layouts can contain
    * multiple children, where the lowest store_id wins within the semester. */
   private firstRoomChild(table: string, alias: string, parent: string) {
+    this.readTables.add(table);
     const sameTerm = `COALESCE(CAST(${alias}.semester_id AS INTEGER), 0) =
       COALESCE(CAST(${parent}.semester_id AS INTEGER), 0)`;
     const differentKey = this.db
@@ -100,6 +179,7 @@ export class Snapshot {
 
   *iterateRoomHierarchy() {
     const base = "jw_ws_schedule_table_datum_result_scheduleList_room";
+    this.readTables.add(base);
     // Snapshot v6 can omit optional upstream fields. Keep the projected
     // business fields and discard fetch IDs and positions before DISTINCT.
     const groups = [
@@ -158,6 +238,8 @@ export class Snapshot {
   *iterateSchedulesByLesson(): Generator<SnapshotRow> {
     const table = "jw_ws_schedule_table_datum_result_scheduleList";
     const room = table + "_room";
+    this.readTables.add(table);
+    this.readTables.add(room);
     const hasColumn = (name: string, field: string) =>
       this.db
         .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
@@ -172,6 +254,7 @@ export class Snapshot {
   }
 
   hasTable(tableName: string): boolean {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const row = this.db
       .query(
@@ -201,6 +284,7 @@ export class Snapshot {
     tableName: string,
     parentColumn = "parent_store_id",
   ): Map<number, SnapshotRow[]> {
+    this.readTables.add(tableName);
     const key = `${tableName}:${parentColumn}`;
     const cached = this.rowsByParent.get(key);
     if (cached != null) return cached;

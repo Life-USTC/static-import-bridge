@@ -1,21 +1,17 @@
+import { profileTables } from "./catalog-profiles";
 /** Static snapshot import orchestration (transaction boundaries stay here). */
 import type { Prisma, PrismaClient } from "../generated/prisma-node/client";
 import {
-  loadCatalogLookups,
-  loadCourses,
-  loadDepartments,
-  loadScheduleLookups,
-  loadSemesters,
-} from "./catalog-plan";
+  buildAcademicPlan,
+  sectionCoreGroup,
+  sectionReferenceGroup,
+} from "./academic-plan";
 import {
   findOfficialCourseConflicts,
-  loadCatalogProfiles,
-  officialCourseBuilds,
   upsertOfficialProfiles,
 } from "./catalog-profiles";
 import { loadRelatedCatalog, replaceRelatedCatalog } from "./catalog-related";
 import { chunks, deleteMissingSnapshotRows } from "./database-writes";
-import { collectCodeOnlyDepartmentPlaceholders } from "./department-placeholder";
 import {
   upsertCourses,
   upsertExamBatches,
@@ -25,10 +21,7 @@ import {
 } from "./import-courses";
 import {
   changedImportGroups,
-  importGroupDigest,
-  profilesInJsonOrder,
   previousSectionRevisionTracked,
-  semesterImportDigests,
 } from "./import-groups";
 import {
   upsertAdminClasses,
@@ -60,12 +53,6 @@ import type {
   ImportReport,
 } from "./import-types";
 import { countStats, syncYoungSnapshot } from "./import-young";
-import { loadScheduleInfrastructure } from "./infrastructure-plan";
-import type {
-  AdminClassSectionPair,
-  SectionTeacherPair,
-  TeacherAssignmentBuild,
-} from "./mappers";
 import {
   writeAdminClassSections,
   writeSectionTeachers,
@@ -76,13 +63,10 @@ import {
   reconcileSectionPresence,
   type SectionPresenceStats,
 } from "./section-lifecycle";
-import { loadExams, loadScheduleData, loadSections } from "./section-plan";
 import { Snapshot } from "./snapshot";
-import { loadTeachers } from "./teacher-plan";
 import {
   parseSnapshotGeneratedAt,
   sameSnapshotTime,
-  validateMappedSectionJwIds,
   validateSnapshotCompleteness,
 } from "./validation";
 import { loadYoungEvents, youngSnapshotSyncedAt } from "./young-plan";
@@ -94,13 +78,23 @@ export type {
   ImportReport,
 } from "./import-types";
 
+export type AcademicReuse = {
+  previous?: {
+    academic?: string;
+    profiles?: string;
+    scope: string;
+    reference: ReturnType<typeof buildAcademicPlan>["reference"];
+  };
+};
+
 export async function runImport(
   prisma: PrismaClient,
   config: ImportConfig,
+  reuse?: AcademicReuse,
 ): Promise<ImportReport> {
   const snapshot = new Snapshot(config.snapshotPath);
   try {
-    return await importSnapshot(prisma, config, snapshot);
+    return await importSnapshot(prisma, config, snapshot, reuse);
   } finally {
     snapshot.close();
   }
@@ -110,6 +104,7 @@ async function importSnapshot(
   prisma: PrismaClient,
   config: ImportConfig,
   snapshot: Snapshot,
+  reuse?: AcademicReuse,
 ): Promise<ImportReport> {
   const metadata = snapshot.metadata();
   const schemaVersion = metadata.schema_version;
@@ -119,7 +114,10 @@ async function importSnapshot(
     );
   }
   const snapshotGeneratedAt = parseSnapshotGeneratedAt(metadata.generated_at);
-  if (config.manifestGeneratedAt && !sameSnapshotTime(metadata.generated_at, config.manifestGeneratedAt)) {
+  if (
+    config.manifestGeneratedAt &&
+    !sameSnapshotTime(metadata.generated_at, config.manifestGeneratedAt)
+  ) {
     throw new Error("SQLite generation differs from the published manifest");
   }
   const completeness = validateSnapshotCompleteness({
@@ -165,183 +163,64 @@ async function importSnapshot(
     }
   }
 
-  const allSectionJwIds = new Set<number>();
-  const sectionTeacherPairs: SectionTeacherPair[] = [];
-  const teacherAssignments: TeacherAssignmentBuild[] = [];
-  const adminClassSectionPairs: AdminClassSectionPair[] = [];
-
-  const { campuses, roomTypes, buildings, rooms, adminClasses } =
-    loadScheduleInfrastructure(snapshot);
-
-  snapshot.clearCachedRows();
-  Bun.gc(true);
-  const semesters = loadSemesters(snapshot);
-  const departments = loadDepartments(snapshot);
-
-  const { courses, courseJwIdByParentId } = loadCourses(snapshot);
-  const catalogLookups = loadCatalogLookups(snapshot);
-
-  snapshot.clearCachedRows([
-    "catalog_teach_lesson_list_for_teach_courseCategory",
-    "catalog_teach_lesson_list_for_teach_courseClassify",
-    "catalog_teach_lesson_list_for_teach_courseGradation",
-    "catalog_teach_lesson_list_for_teach_courseType",
-    "catalog_teach_lesson_list_for_teach_education",
-    "catalog_teach_lesson_list_for_teach_classType",
-  ]);
-
-  const { teacherTitles, teacherLessonTypes, examBatches } =
-    loadScheduleLookups(snapshot);
-
-  const { teachers, catalogTeacherJwIdBySectionName } = loadTeachers(snapshot);
-
-  const sections = loadSections(
-    snapshot,
+  const scope = JSON.stringify([
     completeness.catalogMinSemester,
-    courseJwIdByParentId,
-    catalogTeacherJwIdBySectionName,
-    sectionTeacherPairs,
-  );
-  for (const section of sections) allSectionJwIds.add(section.jwId);
-  validateMappedSectionJwIds(
-    completeness.sectionJwIds,
-    sections.map((section) => section.jwId),
-  );
-  snapshot.clearCachedRows([
-    "catalog_teach_lesson_list_for_teach",
-    "catalog_teach_lesson_list_for_teach_course",
-    "catalog_teach_lesson_list_for_teach_openDepartment",
-    "catalog_teach_lesson_list_for_teach_examMode",
-    "catalog_teach_lesson_list_for_teach_teachLang",
-    "catalog_teach_lesson_list_for_teach_dateTimePlacePersonText",
-    "catalog_teach_lesson_list_for_teach_adminClasses",
-    "catalog_teach_lesson_list_for_teach_teacherAssignmentList",
+    completeness.examSemesterJwIds,
   ]);
-  const departmentPlaceholders = collectCodeOnlyDepartmentPlaceholders(
-    departments,
-    sections,
-    teachers,
-  );
-
-  const { scheduleGroups, schedules, scheduleInfrastructureTeacherPairs } =
-    loadScheduleData(
-      snapshot,
-      allSectionJwIds,
-      teacherAssignments,
-      adminClassSectionPairs,
-    );
-  snapshot.clearCachedRows();
-  // Release normalized row graphs before allocating the next import phase.
-  Bun.gc(true);
-
-  for (const pair of scheduleInfrastructureTeacherPairs) {
-    sectionTeacherPairs.push(pair);
+  const previous = reuse?.previous;
+  const profiles = reuse ? snapshot.fingerprint(profileTables) : undefined;
+  let academic = previous
+    ? snapshot.fingerprint(previous.reference.inputs)
+    : undefined;
+  const sameProfiles =
+    profiles !== undefined && profiles === previous?.profiles;
+  const canReuse =
+    sameProfiles &&
+    previous?.scope === scope &&
+    academic !== undefined &&
+    academic === previous.academic;
+  let full = canReuse
+    ? undefined
+    : buildAcademicPlan(
+        snapshot,
+        completeness,
+        sameProfiles ? previous?.reference.summary : undefined,
+      );
+  if (
+    full &&
+    reuse &&
+    (!previous ||
+      full.reference.inputs.join() !== previous.reference.inputs.join())
+  ) {
+    academic = snapshot.fingerprint(full.reference.inputs);
   }
-
+  const reference = full?.reference ?? previous!.reference;
+  const {
+    semesters,
+    departments,
+    departmentPlaceholders,
+    courses,
+    catalogLookups,
+    teacherTitles,
+    teacherLessonTypes,
+    examBatches,
+    teachers,
+    campuses,
+    roomTypes,
+    buildings,
+    rooms,
+    adminClasses,
+    groupDigests,
+    summary: { officialKeys, officialOnlyCourses },
+  } = reference;
   const examSemesterJwIds = new Set(completeness.examSemesterJwIds);
-  const exams = loadExams(
-    snapshot,
-    new Set(
-      sections
-        .filter((section) => examSemesterJwIds.has(section.semesterCode))
-        .map((section) => section.jwId),
-    ),
-  );
-  snapshot.clearCachedRows();
-  // Release normalized row graphs before allocating the next import phase.
-  Bun.gc(true);
-  const officialProfiles = loadCatalogProfiles(snapshot);
-  Bun.gc(true);
   const relatedCatalog = loadRelatedCatalog(snapshot, metadata);
-  const officialProfileCount =
-    officialProfiles.courses.length +
-    officialProfiles.sections.length +
-    officialProfiles.courseIdentityConflicts +
-    officialProfiles.sectionIdentityConflicts;
-  const officialOnlyCourses = officialCourseBuilds(courses, officialProfiles);
-  const plan = {
-    sections,
-    scheduleGroups,
-    sectionTeacherPairs,
-    teacherAssignments,
-    adminClassSectionPairs,
-    exams,
-  };
-  const groupDigests = semesterImportDigests(
-    sections,
-    examSemesterJwIds,
-    schedules,
-    [
-      scheduleGroups,
-      sectionTeacherPairs,
-      teacherAssignments,
-      adminClassSectionPairs,
-      exams,
-    ],
-  );
-  groupDigests.set(
-    "official-profiles",
-    importGroupDigest([
-      profilesInJsonOrder(officialProfiles.courses),
-      profilesInJsonOrder(officialProfiles.sections),
-      courses.map(({ jwId, code }) => [jwId, code]),
-      sections.map(({ jwId, code, courseJwId, semesterCode }) => [
-        jwId,
-        code,
-        courseJwId,
-        semesterCode,
-      ]),
-      [
-        officialProfiles.courseIdentityConflicts,
-        officialProfiles.sectionIdentityConflicts,
-      ],
-    ]),
-  );
-  // Section pages join these shared records across semesters. Track their
-  // mapped content independently of Young and Blackboard snapshot updates.
-  const sectionReferenceGroup = "section-reference-data";
-  groupDigests.set(
-    sectionReferenceGroup,
-    importGroupDigest([
-      semesters,
-      departments,
-      departmentPlaceholders,
-      courses,
-      officialOnlyCourses,
-      teachers,
-      ...Object.values(catalogLookups),
-      teacherTitles,
-      teacherLessonTypes,
-      examBatches,
-      campuses,
-      roomTypes,
-      buildings,
-      rooms,
-      adminClasses,
-    ]),
-  );
-  // Related-section previews can include classes from any semester. Include the
-  // group names so removing a semester also changes the section revision.
-  const sectionCoreGroup = "section-page-core";
-  groupDigests.set(sectionCoreGroup, importGroupDigest([[...groupDigests]]));
   const youngEvents = loadYoungEvents(snapshot);
   const youngSyncedAt = youngSnapshotSyncedAt(snapshot);
-  // All SQLite reads are complete. Drop source rows before database batches.
   snapshot.clearCachedRows();
   Bun.gc(true);
-  const plannedRecordCounts: ImportRecordCounts = {
-    semesters: semesters.length,
-    departments: departments.length + departmentPlaceholders.length,
-    courses: courses.length + officialOnlyCourses.length,
-    sections: sections.length,
-    teachers: teachers.length,
-    scheduleGroups: scheduleGroups.length,
-    schedules: schedules.count,
-    exams: exams.length,
-    rooms: rooms.length,
-    buildings: buildings.length,
-    campuses: campuses.length,
-    adminClasses: adminClasses.length,
+  const plannedRecordCounts = {
+    ...reference.counts,
     youngEvents: youngEvents?.length ?? 0,
   };
   const catalogStats: Pick<
@@ -349,8 +228,9 @@ async function importSnapshot(
     "officialProfiles" | "officialRelationships"
   > = {};
   let sectionPresenceStats:
-    | SectionPresenceStats
-    | { status: "already-applied" } = { status: "already-applied" };
+    SectionPresenceStats | { status: "already-applied" } = {
+    status: "already-applied",
+  };
   const observedAt = snapshotGeneratedAt;
   let unchanged = false;
 
@@ -383,7 +263,17 @@ async function importSnapshot(
     console.log(
       `Section reference data: ${changed.has(sectionReferenceGroup) ? "changed" : "unchanged"}`,
     );
-    const sections = plan.sections.filter((row) =>
+    // Another worker or an older importer may have changed PostgreSQL since
+    // this worker last applied this input. Rebuild under the transaction lock.
+    if (
+      (!full && changed.size) ||
+      (changed.has("official-profiles") && !full?.history.officialProfiles)
+    ) {
+      full = buildAcademicPlan(snapshot, completeness);
+    }
+    if (!changed.size) full = undefined;
+    const plan = full?.history;
+    const sections = (plan?.sections ?? []).filter((row) =>
       changed.has(`semester:${row.semesterCode}`),
     );
     const sectionIds = new Set(sections.map((row) => row.jwId));
@@ -391,11 +281,13 @@ async function importSnapshot(
       rows.filter((row) => sectionIds.has(row.sectionJwId));
     const forLessons = <T extends { lessonJwId: number }>(rows: T[]) =>
       rows.filter((row) => sectionIds.has(row.lessonJwId));
-    const scheduleGroups = forLessons(plan.scheduleGroups);
-    const sectionTeacherPairs = forSections(plan.sectionTeacherPairs);
-    const teacherAssignments = forSections(plan.teacherAssignments);
-    const adminClassSectionPairs = forSections(plan.adminClassSectionPairs);
-    const exams = forSections(plan.exams);
+    const scheduleGroups = forLessons(plan?.scheduleGroups ?? []);
+    const sectionTeacherPairs = forSections(plan?.sectionTeacherPairs ?? []);
+    const teacherAssignments = forSections(plan?.teacherAssignments ?? []);
+    const adminClassSectionPairs = forSections(
+      plan?.adminClassSectionPairs ?? [],
+    );
+    const exams = forSections(plan?.exams ?? []);
     console.log(
       `Import groups: ${changed.size} changed, ${groupDigests.size - changed.size} unchanged`,
     );
@@ -426,7 +318,7 @@ async function importSnapshot(
     const courseMap = await step(upsertCourses, tx, courses, lookupMaps);
     const blockedOfficialCourseIds = await findOfficialCourseConflicts(
       tx,
-      officialProfiles,
+      officialKeys,
     );
     await upsertCourses(
       tx,
@@ -455,25 +347,53 @@ async function importSnapshot(
       roomTypeMap,
     );
     const adminClassMap = await step(upsertAdminClasses, tx, adminClasses);
-    const sectionMap = await step(
-      upsertSections,
-      tx,
-      sections,
-      semesterMap,
-      departmentMap,
-      courseMap,
-      lookupMaps,
-      campusMap,
-      roomTypeMap,
-    );
-    if (officialProfileCount > 0 && changed.has("official-profiles")) {
+    const examSectionDbIds: number[] = [];
+    if (plan) plan.sections.length = 0;
+    const sectionMap = await step(async function syncSections() {
+      const ids = new Map<number, number>();
+      // Wide section records contain several JSON columns. Convert, bind and
+      // release one batch before creating the next batch's JSON strings.
+      for (let offset = 0; offset < sections.length; offset += 500) {
+        const batch = sections.slice(offset, offset + 500);
+        const written = await upsertSections(
+          tx,
+          batch,
+          semesterMap,
+          departmentMap,
+          courseMap,
+          lookupMaps,
+          campusMap,
+          roomTypeMap,
+        );
+        for (const [jwId, id] of written) ids.set(jwId, id);
+        for (const section of batch) {
+          if (examSemesterJwIds.has(section.semesterCode))
+            examSectionDbIds.push(written.get(section.jwId)!);
+        }
+        if (offset % 4000 === 3500) Bun.gc(true);
+      }
+      sections.length = 0;
+      return ids;
+    });
+    if (
+      plan?.officialProfiles &&
+      (plan.officialProfiles.courses.length ||
+        plan.officialProfiles.sections.length ||
+        plan.officialProfiles.courseIdentityConflicts ||
+        plan.officialProfiles.sectionIdentityConflicts) &&
+      changed.has("official-profiles")
+    ) {
       const profileStats = await step(
         upsertOfficialProfiles,
         tx,
-        officialProfiles,
+        plan.officialProfiles,
         blockedOfficialCourseIds,
       );
       catalogStats.officialProfiles = profileStats;
+    }
+    if (plan?.officialProfiles) {
+      plan.officialProfiles.courses.length = 0;
+      plan.officialProfiles.sections.length = 0;
     }
     const scheduleGroupMap = await step(
       upsertScheduleGroups,
@@ -483,9 +403,6 @@ async function importSnapshot(
     );
 
     const sectionDbIds = Array.from(sectionMap.values());
-    const examSectionDbIds = sections
-      .filter((section) => examSemesterJwIds.has(section.semesterCode))
-      .map((section) => sectionMap.get(section.jwId) as number);
     await step(
       writeSectionTeachers,
       tx,
@@ -515,7 +432,7 @@ async function importSnapshot(
       for (const batch of chunks([...sectionMap], 500)) {
         await writeSchedules(
           tx,
-          batch.flatMap(([id]) => schedules.rows(id)),
+          batch.flatMap(([id]) => plan!.schedules.takeRows(id)),
           sectionMap,
           scheduleGroupMap,
           roomMap,
@@ -564,7 +481,7 @@ async function importSnapshot(
     sectionPresenceStats = await step(reconcileSectionPresence, tx, {
       observedAt,
       scopedSemesterIds,
-      seenSectionJwIds: [...allSectionJwIds],
+      seenSectionJwIds: completeness.sectionJwIds,
       snapshotSha256: config.snapshotSha256,
     });
     // Related-section counts and previews exclude retired sections. A change
@@ -626,6 +543,14 @@ async function importSnapshot(
     }
   }
 
+  if (reuse && !unchanged && !config.dryRun) {
+    reuse.previous = {
+      academic,
+      profiles,
+      scope,
+      reference,
+    };
+  }
   return {
     mode: config.dryRun ? "dry-run" : "apply",
     outcome: config.dryRun
