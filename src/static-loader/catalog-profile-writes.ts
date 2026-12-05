@@ -9,15 +9,28 @@ export async function findOfficialCourseConflicts(
 ) {
   const conflicts = new Set<number>();
   for (const batch of chunks(courses, 500)) {
-    const keys = batch.map(
-      ({ jwId, code }) => Prisma.sql`(${jwId}::int, ${code}::text)`,
-    );
-    const rows = await tx.$queryRaw<{ jwId: number }[]>`
-      SELECT p.id AS "jwId" FROM (VALUES ${Prisma.join(keys)}) AS p(id, code)
-      WHERE EXISTS (SELECT FROM "CourseAlias" WHERE "jwId" = p.id)
-         OR EXISTS (SELECT FROM "Course" WHERE code = p.code AND "jwId" <> p.id)
-    `;
-    for (const { jwId } of rows) conflicts.add(jwId);
+    const aliases = await tx.courseAlias.findMany({
+      where: { jwId: { in: batch.map(({ jwId }) => jwId) } },
+      select: { jwId: true },
+    });
+    for (const { jwId } of aliases) conflicts.add(jwId);
+    const rows = await tx.course.findMany({
+      where: { code: { in: [...new Set(batch.map(({ code }) => code))] } },
+      select: { jwId: true, code: true },
+    });
+    const ownerByCode = new Map<string, number>();
+    const duplicatedCodes = new Set<string>();
+    for (const { jwId, code } of rows) {
+      const owner = ownerByCode.get(code);
+      if (owner !== undefined && owner !== jwId) duplicatedCodes.add(code);
+      ownerByCode.set(code, jwId);
+    }
+    for (const { jwId, code } of batch) {
+      const owner = ownerByCode.get(code);
+      if (duplicatedCodes.has(code) || (owner !== undefined && owner !== jwId)) {
+        conflicts.add(jwId);
+      }
+    }
   }
   return conflicts;
 }

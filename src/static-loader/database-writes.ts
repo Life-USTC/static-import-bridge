@@ -199,35 +199,7 @@ export async function bulkUpsert<K extends string | number>(
   return map;
 }
 
-export async function bulkUpdate(
-  tx: Prisma.TransactionClient,
-  table: string,
-  columns: string[],
-  columnTypes: string[],
-  records: Array<{ id: number; values: ColumnValue[] }>,
-): Promise<void> {
-  validateColumns(table, columns, columnTypes);
-  if (records.some((record) => record.values.length !== columns.length)) {
-    throw new Error(`Record values do not match columns for ${table}`);
-  }
-  for (const batch of chunks(records, 500)) {
-    const { params, values } = bindRows(
-      batch.map((record) => [...record.values, record.id]),
-      [...columnTypes, "int"],
-    );
-
-    const sql = `
-      UPDATE "${table}" AS target SET
-        ${columns.map((column) => `"${column}" = data."${column}"`).join(",\n        ")}
-      FROM (VALUES ${values}) AS data(${columns.map((column) => `"${column}"`).join(",")}, "id")
-      WHERE target."id" = data."id"
-    `;
-
-    await tx.$executeRawUnsafe(sql, ...params);
-  }
-}
-
-/** Bind row-major parameters once for both INSERT and UPDATE statements. */
+/** Bind each parameter and its SQL type for bulk insert/update-on-conflict. */
 function bindRows(rows: ColumnValue[][], types: string[]) {
   const params: ColumnValue[] = [];
   const values = rows
