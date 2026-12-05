@@ -152,6 +152,49 @@ describe("static young event plan", () => {
     expect(raw).not.toHaveProperty("position");
   });
 
+  it("uses the original JSON for the correct fetch and retains its types", () => {
+    const original =
+      '{"id":"same","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"nullable":null,"large":1296303965593841666}';
+    const tables = {
+      [ACTIVE_TABLE]: [{ id: "same", fetch_id: 3, itemLimitNum: "8" }],
+      [ENDED_TABLE]: [{ id: "same", fetch_id: 2, itemLimitNum: "7" }],
+      young_event_payloads: [
+        {
+          young_id: "same",
+          fetch_id: 2,
+          payload_json: '{"id":"same","itemLimitNum":7}',
+        },
+        { young_id: "same", fetch_id: 3, payload_json: original },
+      ],
+    };
+    const [event] = loadYoungEvents(fakeSnapshot({ tables })) ?? [];
+    expect(event?.isActive).toBe(true);
+    expect(event?.limitNum).toBe(8);
+    expect(event?.rawJson).toBe(original);
+  });
+
+  it("rejects an incomplete or mismatched original JSON table", () => {
+    const tables = {
+      [ACTIVE_TABLE]: [{ id: "expected", fetch_id: 3 }],
+      young_event_payloads: [],
+    };
+    expect(() => loadYoungEvents(fakeSnapshot({ tables }))).toThrow(
+      "Missing Young source payload",
+    );
+    expect(() =>
+      loadYoungEvents(
+        fakeSnapshot({
+          tables: {
+            ...tables,
+            young_event_payloads: [
+              { young_id: "expected", fetch_id: 3, payload_json: '{"id":"other"}' },
+            ],
+          },
+        }),
+      ),
+    ).toThrow("Young source payload does not match its event");
+  });
+
   it("preserves inline organizer arrays and comma-containing names without inferring pairs", () => {
     const row = {
       id: "inline",
