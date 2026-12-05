@@ -11,6 +11,7 @@ export {
 } from "./snapshot-values";
 
 export class Snapshot {
+  readonly readTables = new Set<string>();
   private readonly db: Database;
   private readonly rowsByTable = new Map<string, SnapshotRow[]>();
   private readonly rowsByParent = new Map<string, Map<number, SnapshotRow[]>>();
@@ -40,7 +41,65 @@ export class Snapshot {
     }
   }
 
+  sameTables(previousPath: string, names: readonly string[]): boolean {
+    let attached = false;
+    try {
+      this.db.query("ATTACH DATABASE ? AS previous").run(previousPath);
+      attached = true;
+      for (const name of names) {
+        assertIdentifier(name, "table");
+        const definition = (db: "main" | "previous") =>
+          this.db
+            .query(`SELECT type, sql FROM ${db}.sqlite_schema WHERE name=?`)
+            .get(name) as { type: string; sql: string } | null;
+        const schema = definition("main");
+        if (JSON.stringify(schema) !== JSON.stringify(definition("previous")))
+          return false;
+        if (!schema) continue; // Optional source absent in both generations.
+        if (
+          schema.type !== "table" ||
+          /COLLATE|WITHOUT ROWID|VIRTUAL TABLE|\b_rowid_\b/i.test(schema.sql)
+        )
+          return false;
+        const now = `main."${name}"`,
+          old = `previous."${name}"`;
+        if (
+          this.db
+            .query(
+              `SELECT 1 WHERE (SELECT count(*) FROM ${now}) <> (SELECT count(*) FROM ${old})`,
+            )
+            .get()
+        )
+          return false;
+        const columns = this.db
+          .query("SELECT name FROM pragma_table_info(?)")
+          .all(name) as { name: string }[];
+        const tuple = (alias: string) =>
+          columns
+            .map(({ name }) => alias + '."' + name.replaceAll('"', '""') + '"')
+            .join(", ");
+        // Equal counts, unique rowids, and null-safe equality of every column
+        // rule out additions, deletions and edits without materializing JS rows.
+        if (
+          this.db
+            .query(
+              `SELECT 1 FROM ${now} n LEFT JOIN ${old} o ON o._rowid_=n._rowid_
+            WHERE o._rowid_ IS NULL OR (${tuple("n")}) IS NOT (${tuple("o")}) LIMIT 1`,
+            )
+            .get()
+        )
+          return false;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (attached) this.db.run("DETACH DATABASE previous");
+    }
+  }
+
   metadata(): Record<string, string> {
+    this.readTables.add("metadata");
     const rows = this.db
       .query("SELECT key, value FROM metadata")
       .all() as Array<{ key: string; value: string }>;
@@ -52,6 +111,7 @@ export class Snapshot {
   }
 
   queryAll(tableName: string): SnapshotRow[] {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const cached = this.rowsByTable.get(tableName);
     if (cached != null) return cached;
@@ -63,6 +123,7 @@ export class Snapshot {
   }
 
   *iterateAll(tableName: string): Generator<SnapshotRow> {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     yield* this.db
       .query(`SELECT * FROM "${tableName}"`)
@@ -70,6 +131,7 @@ export class Snapshot {
   }
 
   rowCount(tableName: string): number {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const row = this.db
       .query(`SELECT COUNT(*) AS count FROM "${tableName}"`)
@@ -81,6 +143,7 @@ export class Snapshot {
    * each snapshot before using the direct lookup. Older layouts can contain
    * multiple children, where the lowest store_id wins within the semester. */
   private firstRoomChild(table: string, alias: string, parent: string) {
+    this.readTables.add(table);
     const sameTerm = `COALESCE(CAST(${alias}.semester_id AS INTEGER), 0) =
       COALESCE(CAST(${parent}.semester_id AS INTEGER), 0)`;
     const differentKey = this.db
@@ -100,6 +163,7 @@ export class Snapshot {
 
   *iterateRoomHierarchy() {
     const base = "jw_ws_schedule_table_datum_result_scheduleList_room";
+    this.readTables.add(base);
     // Snapshot v6 can omit optional upstream fields. Keep the projected
     // business fields and discard fetch IDs and positions before DISTINCT.
     const groups = [
@@ -158,6 +222,8 @@ export class Snapshot {
   *iterateSchedulesByLesson(): Generator<SnapshotRow> {
     const table = "jw_ws_schedule_table_datum_result_scheduleList";
     const room = table + "_room";
+    this.readTables.add(table);
+    this.readTables.add(room);
     const hasColumn = (name: string, field: string) =>
       this.db
         .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
@@ -172,6 +238,7 @@ export class Snapshot {
   }
 
   hasTable(tableName: string): boolean {
+    this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
     const row = this.db
       .query(
@@ -201,6 +268,7 @@ export class Snapshot {
     tableName: string,
     parentColumn = "parent_store_id",
   ): Map<number, SnapshotRow[]> {
+    this.readTables.add(tableName);
     const key = `${tableName}:${parentColumn}`;
     const cached = this.rowsByParent.get(key);
     if (cached != null) return cached;

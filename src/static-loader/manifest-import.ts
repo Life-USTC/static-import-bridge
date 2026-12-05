@@ -158,6 +158,12 @@ async function alreadyApplied(
   };
 }
 
+// Each worker remembers only the most recent committed reference plan.
+const academicReuse = new WeakMap<
+  PrismaClient,
+  import("./import").AcademicReuse
+>();
+
 export async function runManifestImport(input: {
   prisma: PrismaClient;
   manifestUrl: string;
@@ -199,10 +205,27 @@ export async function runManifestImport(input: {
     fetchImpl: input.fetchImpl,
   });
   const { runImport } = await import("./import");
-  return runImport(input.prisma, {
-    snapshotPath,
-    manifestGeneratedAt: manifest.generatedAt,
-    snapshotSha256: manifest.snapshot.sha256,
-    dryRun: input.dryRun,
-  });
+  let reuse = academicReuse.get(input.prisma);
+  if (!reuse && !input.dryRun) {
+    reuse = {
+      async matches(path, sha256) {
+        try {
+          return (await sha256File(path)) === sha256;
+        } catch {
+          return false;
+        } // A pruned cache is a normal cold start.
+      },
+    };
+    academicReuse.set(input.prisma, reuse);
+  }
+  return runImport(
+    input.prisma,
+    {
+      snapshotPath,
+      manifestGeneratedAt: manifest.generatedAt,
+      snapshotSha256: manifest.snapshot.sha256,
+      dryRun: input.dryRun,
+    },
+    input.dryRun ? undefined : reuse,
+  );
 }

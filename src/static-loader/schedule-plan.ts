@@ -10,6 +10,9 @@ export class SchedulePlan {
     const lines = Array.from(rows.values(), (row) => JSON.stringify(row));
     this.sections.set(id, Bun.zstdCompressSync(lines.join("\n"), { level: 1 }));
     this.count += lines.length;
+    // A section is already compacted. Release discarded source rows and
+    // schedule keys periodically during multi-million-row imports.
+    if (this.sections.size % 4096 === 0) Bun.gc(true);
   }
 
   lines(id: number): string[] {
@@ -19,8 +22,10 @@ export class SchedulePlan {
       : [];
   }
 
-  rows(id: number): ScheduleBuild[] {
-    return this.lines(id).map((line) => {
+  takeRows(id: number): ScheduleBuild[] {
+    const lines = this.lines(id);
+    this.sections.delete(id);
+    return lines.map((line) => {
       const row = JSON.parse(line);
       if (row.date !== undefined) row.date = new Date(row.date);
       return row as ScheduleBuild;

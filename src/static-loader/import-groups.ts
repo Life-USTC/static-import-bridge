@@ -29,8 +29,11 @@ export function importGroupDigest(
       continue;
     }
     if ("orderedProfiles" in rows) {
-      for (const profile of rows.orderedProfiles)
+      let processed = 0;
+      for (const profile of rows.orderedProfiles) {
         hash.update(JSON.stringify(profile)).update("\n");
+        if (++processed % 8192 === 0) Bun.gc(true);
+      }
       hash.update("]");
       continue;
     }

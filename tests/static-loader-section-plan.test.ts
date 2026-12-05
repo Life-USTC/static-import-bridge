@@ -31,7 +31,7 @@ describe("static schedule plan", () => {
 
     expect(plan.schedules.count).toBe(1);
     expect(
-      plan.schedules.rows(1)[0].teacherParticipations.map((p) => p.teacherJwId),
+      plan.schedules.takeRows(1)[0].teacherParticipations.map((p) => p.teacherJwId),
     ).toEqual([10915]);
     expect(plan.scheduleInfrastructureTeacherPairs).toEqual([
       { sectionJwId: 1, teacherJwId: 10915 },

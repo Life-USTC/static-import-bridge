@@ -5,10 +5,10 @@ import { chunks } from "./database-writes";
 /** Aliases and codes owned by a different course cannot claim a new identity. */
 export async function findOfficialCourseConflicts(
   tx: Prisma.TransactionClient,
-  profiles: CatalogProfiles,
+  courses: Pick<CatalogProfiles["courses"][number], "jwId" | "code">[],
 ) {
   const conflicts = new Set<number>();
-  for (const batch of chunks(profiles.courses, 500)) {
+  for (const batch of chunks(courses, 500)) {
     const keys = batch.map(
       ({ jwId, code }) => Prisma.sql`(${jwId}::int, ${code}::text)`,
     );
