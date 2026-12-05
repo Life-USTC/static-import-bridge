@@ -70,59 +70,66 @@ export class Snapshot {
       hash.update(
         JSON.stringify([pageSize, this.db.query("PRAGMA encoding").get()]),
       );
-      const pages = this.db.query(
-        "SELECT pageno FROM main.dbstat('main') WHERE name=? ORDER BY pageno",
-      );
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
-      let loadedAt = -1,
-        loaded = 0;
-      for (const name of [...new Set(names)].sort()) {
-        let digest = this.tableFingerprints.get(name);
-        if (!digest) {
-          const row = schema.get(name) as {
-            type: string;
-            rootpage: number;
-            sql: string;
-          } | null;
-          if (row && (row.type !== "table" || !row.rootpage)) return;
-          const tableHash = createHash("sha256").update(
-            JSON.stringify([name, row]),
-          );
-          let first = 0,
-            last = 0;
-          const flush = () => {
-            if (!first) return;
-            tableHash.update(JSON.stringify([first, last]));
-            let offset = (first - 1) * pageSize;
-            const end = last * pageSize;
-            while (offset < end) {
-              if (offset < loadedAt || offset >= loadedAt + loaded) {
-                loadedAt = offset;
-                loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
-                if (!loaded) throw new Error("Incomplete SQLite page");
-              }
-              const size = Math.min(end - offset, loadedAt + loaded - offset);
-              tableHash.update(
-                buffer.subarray(offset - loadedAt, offset - loadedAt + size),
-              );
-              offset += size;
-            }
-          };
-          for (const { pageno } of pages.iterate(name) as Iterable<{
-            pageno: number;
-          }>) {
-            if (pageno !== last + 1 || !first) {
-              flush();
-              first = pageno;
-            }
-            last = pageno;
-          }
-          flush();
-          digest = tableHash.digest("hex");
-          this.tableFingerprints.set(name, digest);
-        }
-        hash.update(JSON.stringify([name, digest]));
+      const tables = [...new Set(names)].sort();
+      const pending = new Map<string, ReturnType<typeof createHash>>();
+      for (const name of tables) {
+        if (this.tableFingerprints.has(name)) continue;
+        const row = schema.get(name) as {
+          type: string;
+          rootpage: number;
+          sql: string;
+        } | null;
+        if (row && (row.type !== "table" || !row.rootpage)) return;
+        pending.set(
+          name,
+          createHash("sha256").update(JSON.stringify([name, row])),
+        );
       }
+      if (pending.size) {
+        const pages = this.db.query(
+          `SELECT name, pageno FROM main.dbstat('main') WHERE name IN (${[...pending].map(() => "?").join(",")}) ORDER BY pageno`,
+        );
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let loadedAt = -1,
+          loaded = 0,
+          first = 0,
+          last = 0;
+        let current: ReturnType<typeof createHash> | undefined;
+        const flush = () => {
+          if (!current || !first) return;
+          current.update(JSON.stringify([first, last]));
+          let offset = (first - 1) * pageSize;
+          const end = last * pageSize;
+          while (offset < end) {
+            if (offset < loadedAt || offset >= loadedAt + loaded) {
+              loadedAt = offset;
+              loaded = readSync(file, buffer, 0, buffer.length, loadedAt);
+              if (!loaded) throw new Error("Incomplete SQLite page");
+            }
+            const size = Math.min(end - offset, loadedAt + loaded - offset);
+            current.update(
+              buffer.subarray(offset - loadedAt, offset - loadedAt + size),
+            );
+            offset += size;
+          }
+        };
+        for (const { name, pageno } of pages.iterate(
+          ...pending.keys(),
+        ) as Iterable<{ name: string; pageno: number }>) {
+          const next = pending.get(name)!;
+          if (next !== current || pageno !== last + 1 || !first) {
+            flush();
+            current = next;
+            first = pageno;
+          }
+          last = pageno;
+        }
+        flush();
+        for (const [name, digest] of pending)
+          this.tableFingerprints.set(name, digest.digest("hex"));
+      }
+      for (const name of tables)
+        hash.update(JSON.stringify([name, this.tableFingerprints.get(name)]));
       return hash.digest("hex");
     } catch {
       // Unsupported SQLite builds and layouts take the normal mapping path.
@@ -190,15 +197,15 @@ export class Snapshot {
   *iterateProfileIdentities(tableName: string): Generator<SnapshotRow> {
     this.readTables.add(tableName);
     assertIdentifier(tableName, "table");
-    const columns = this.db
-      .query("SELECT name FROM pragma_table_info(?)")
-      .all(tableName) as { name: string }[];
-    const fields = ["id", "code", "courseId", "semester_id"].filter((field) =>
-      columns.some((c) => c.name === field),
-    );
+    const fields = this.projection(tableName, [
+      "id",
+      "code",
+      "courseId",
+      "semester_id",
+    ]);
     yield* this.db
       .query(
-        `SELECT ${fields.map((field) => `"${field}"`).join(",")},
+        `SELECT ${fields},
       CASE WHEN json_valid(payload_json) THEN
         json_object('id', json(payload_json -> '$.id'),
           'code', json(payload_json -> '$.code'),
@@ -436,14 +443,25 @@ export class Snapshot {
       const where = ids
         ? ` WHERE "${parentColumn}" IN (${ids.map(() => "?").join(",")})`
         : "";
+      // Week lists repeat a small set of primitive values millions of times.
+      // Their parent IDs already live in the index, so share immutable cells.
+      const values =
+        columns?.length === 1 && columns[0] === "value"
+          ? new Map<unknown, SnapshotRow>()
+          : undefined;
       for (const row of this.db
         .query(`SELECT ${fields} FROM "${tableName}"${where}`)
         .iterate(...(ids ?? [])) as Iterable<SnapshotRow>) {
         const id = asInt(row[parentColumn]);
         if (id == null) continue;
+        let item = row;
+        if (values) {
+          item = values.get(row.value) ?? Object.freeze({ value: row.value });
+          values.set(row.value, item);
+        }
         const group = rows.get(id);
-        if (group) group.push(row);
-        else rows.set(id, [row]);
+        if (group) group.push(item);
+        else rows.set(id, [item]);
       }
     } else {
       rows = this.groupByParent(this.queryAll(tableName), parentColumn);

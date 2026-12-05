@@ -120,7 +120,7 @@ function readProfiles<T extends Profile>(
     let batchSize = 0;
     for (const row of snapshot.iterateProfileIdentities?.(table) ??
       snapshot.iterateAll(table)) {
-      if (++batchSize % 4096 === 0) Bun.gc(true);
+      if (++batchSize % 8192 === 0) Bun.gc(true);
       const source = parseProfile(row);
       const profile = source && mapper(row, source);
       if (!profile) {
@@ -148,7 +148,7 @@ function readProfiles<T extends Profile>(
     // Validate identities first, then stream documents instead of retaining two
     // full source payload maps alongside the merged profiles.
     for (const row of snapshot.iterateAll(table)) {
-      if (++batchSize % 4096 === 0) Bun.gc(true);
+      if (++batchSize % 8192 === 0) Bun.gc(true);
       const source = parseProfile(row);
       const profile = source && mapper(row, source);
       if (!source || !profile || invalid.has(profile.jwId)) continue;

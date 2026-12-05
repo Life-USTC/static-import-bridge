@@ -105,7 +105,6 @@ export function loadSections(
     );
     if (section == null) continue;
     sections.push(section);
-    if (sections.length % 2048 === 0) Bun.gc(true);
 
     for (const assignment of catalogAssignments.get(parentId) ?? []) {
       const teacherJwId = catalogTeacherJwIdBySectionName.get(

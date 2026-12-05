@@ -266,9 +266,12 @@ async function importSnapshot(
   const youngPresent = sameYoung
     ? previous.young!.present
     : youngEvents !== null;
-  const youngInputs = [...snapshot.readTables].filter((name) =>
-    name.startsWith("young_"),
-  );
+  const youngInputs = [
+    ...new Set([
+      "upstream_fetches",
+      ...[...snapshot.readTables].filter((name) => name.startsWith("young_")),
+    ]),
+  ];
   const youngDigest = sameYoung
     ? previous.young!.digest
     : snapshot.fingerprint(youngInputs);
@@ -608,6 +611,12 @@ async function importSnapshot(
         exams.map((exam) => exam.jwId),
       );
     });
+    scheduleGroups.length = 0;
+    exams.length = 0;
+    sectionMap.clear();
+    scheduleGroupMap.clear();
+    examMap.clear();
+    if (sectionDbIds.length) Bun.gc(true);
     const catalog = await syncRelatedCatalog(
       tx,
       snapshot,
@@ -616,6 +625,7 @@ async function importSnapshot(
     );
     related = catalog.cache;
     catalogStats.officialRelationships = catalog.stats;
+    if (!catalog.cache || catalog.cache !== previous?.related) Bun.gc(true);
     const importedYoungSyncedAt = !youngPresent
       ? undefined
       : await step(

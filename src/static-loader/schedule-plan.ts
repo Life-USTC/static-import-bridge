@@ -33,7 +33,10 @@ export class SchedulePlan {
 
   keepSections(ids: ReadonlySet<number>): void {
     for (const id of this.sections.keys()) {
-      if (!ids.has(id)) this.sections.delete(id);
+      if (!ids.has(id)) {
+        this.sections.delete(id);
+        this.counts.delete(id);
+      }
     }
   }
 
@@ -47,6 +50,7 @@ export class SchedulePlan {
   takeRows(id: number): ScheduleBuild[] {
     const lines = this.lines(id);
     this.sections.delete(id);
+    this.counts.delete(id);
     return lines.map((line) => {
       const row = JSON.parse(line);
       if (row.date !== undefined) row.date = new Date(row.date);
