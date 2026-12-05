@@ -116,16 +116,12 @@ export function loadSections(
   return sections;
 }
 
-export function loadScheduleData(
+function loadScheduleAssignments(
   snapshot: Snapshot,
   importedSectionJwIds: Set<number>,
   teacherAssignments: TeacherAssignmentBuild[],
   adminClassSectionPairs: AdminClassSectionPair[],
-): {
-  scheduleGroups: ScheduleGroupBuild[];
-  schedules: SchedulePlan;
-  scheduleInfrastructureTeacherPairs: SectionTeacherPair[];
-} {
+) {
   const scheduleLessons = snapshot.queryAll(
     "jw_ws_schedule_table_datum_result_lessonList",
   );
@@ -146,6 +142,7 @@ export function loadScheduleData(
   );
 
   const teacherJwIdBySectionPerson = new Map<string, number>();
+  const assignmentTeacherPairs: SectionTeacherPair[] = [];
   for (const lesson of scheduleLessons) {
     const sectionJwId = asInt(lesson.id);
     const parentId = asInt(lesson.store_id);
@@ -163,6 +160,17 @@ export function loadScheduleData(
           `Teacher assignment for section jwId ${sectionJwId} is missing teacherId`,
         );
       }
+      if (teacherJwId != null)
+        assignmentTeacherPairs.push({ sectionJwId, teacherJwId });
+      const assignmentStoreId = asInt(assignment.store_id) ?? -1;
+      const teacherAssignment = mapTeacherAssignment(
+        sectionJwId,
+        assignment,
+        weekIndices.get(assignmentStoreId) ?? [],
+        asInt(firstChild(lessonTypes, assignmentStoreId)?.id),
+        asInt(firstChild(titles, assignmentStoreId)?.id),
+      );
+      if (teacherAssignment != null) teacherAssignments.push(teacherAssignment);
       const personId = asInt(assignment.personId);
       if (teacherJwId == null || personId == null) continue;
       const key = `${sectionJwId}:${personId}`;
@@ -174,11 +182,40 @@ export function loadScheduleData(
       }
       teacherJwIdBySectionPerson.set(key, teacherJwId);
     }
+    for (const adminClass of adminClasses.get(parentId) ?? []) {
+      const adminClassJwId = asInt(adminClass.id);
+      if (adminClassJwId != null)
+        adminClassSectionPairs.push({ adminClassJwId, sectionJwId });
+    }
   }
+
+  return { teacherJwIdBySectionPerson, assignmentTeacherPairs };
+}
+
+export function loadScheduleData(
+  snapshot: Snapshot,
+  importedSectionJwIds: Set<number>,
+  teacherAssignments: TeacherAssignmentBuild[],
+  adminClassSectionPairs: AdminClassSectionPair[],
+): {
+  scheduleGroups: ScheduleGroupBuild[];
+  schedules: SchedulePlan;
+  scheduleInfrastructureTeacherPairs: SectionTeacherPair[];
+} {
+  const { teacherJwIdBySectionPerson, assignmentTeacherPairs } =
+    loadScheduleAssignments(
+      snapshot,
+      importedSectionJwIds,
+      teacherAssignments,
+      adminClassSectionPairs,
+    );
+  // Assignment lookup maps are no longer needed while streaming schedules.
+  snapshot.clearCachedRows();
+  Bun.gc(true);
 
   const scheduleGroups: ScheduleGroupBuild[] = [];
   const seenGroups = new Set<number>();
-  for (const row of snapshot.queryAll(
+  for (const row of snapshot.iterateAll(
     "jw_ws_schedule_table_datum_result_scheduleGroupList",
   )) {
     const sectionJwId = asInt(row.lessonId);
@@ -245,37 +282,8 @@ export function loadScheduleData(
   if (currentLesson !== undefined)
     schedules.addSection(currentLesson, schedulesByKey);
 
-  for (const lesson of scheduleLessons) {
-    const sectionJwId = asInt(lesson.id);
-    const parentId = asInt(lesson.store_id);
-    if (
-      sectionJwId == null ||
-      parentId == null ||
-      !importedSectionJwIds.has(sectionJwId)
-    ) {
-      continue;
-    }
-    for (const assignment of assignments.get(parentId) ?? []) {
-      const teacherJwId = asInt(assignment.teacherId);
-      if (teacherJwId != null) {
-        addScheduleTeacherPair(sectionJwId, teacherJwId);
-      }
-      const assignmentStoreId = asInt(assignment.store_id) ?? -1;
-      const teacherAssignment = mapTeacherAssignment(
-        sectionJwId,
-        assignment,
-        weekIndices.get(assignmentStoreId) ?? [],
-        asInt(firstChild(lessonTypes, assignmentStoreId)?.id),
-        asInt(firstChild(titles, assignmentStoreId)?.id),
-      );
-      if (teacherAssignment != null) teacherAssignments.push(teacherAssignment);
-    }
-    for (const adminClass of adminClasses.get(parentId) ?? []) {
-      const adminClassJwId = asInt(adminClass.id);
-      if (adminClassJwId != null) {
-        adminClassSectionPairs.push({ adminClassJwId, sectionJwId });
-      }
-    }
+  for (const { sectionJwId, teacherJwId } of assignmentTeacherPairs) {
+    addScheduleTeacherPair(sectionJwId, teacherJwId);
   }
 
   return {

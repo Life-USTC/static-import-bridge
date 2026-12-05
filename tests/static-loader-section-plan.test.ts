@@ -19,10 +19,19 @@ describe("static schedule plan", () => {
       ],
     };
     const snapshot = {
+      clearCachedRows() {},
+      *iterateAll(
+        this: { queryAll: (name: string) => Record<string, unknown>[] },
+        name: string,
+      ) {
+        yield* this.queryAll(name);
+      },
       queryAll: (table: string) => rowsByTable[table] ?? [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+      *iterateSchedulesByLesson(this: {
+        queryAll: (name: string) => Record<string, unknown>[];
+      }) {
         yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
@@ -31,7 +40,9 @@ describe("static schedule plan", () => {
 
     expect(plan.schedules.count).toBe(1);
     expect(
-      plan.schedules.takeRows(1)[0].teacherParticipations.map((p) => p.teacherJwId),
+      plan.schedules
+        .takeRows(1)[0]
+        .teacherParticipations.map((p) => p.teacherJwId),
     ).toEqual([10915]);
     expect(plan.scheduleInfrastructureTeacherPairs).toEqual([
       { sectionJwId: 1, teacherJwId: 10915 },
@@ -40,13 +51,22 @@ describe("static schedule plan", () => {
 
   it("rejects a ScheduleGroup without its upstream jwId", () => {
     const snapshot = {
+      clearCachedRows() {},
+      *iterateAll(
+        this: { queryAll: (name: string) => Record<string, unknown>[] },
+        name: string,
+      ) {
+        yield* this.queryAll(name);
+      },
       queryAll: (table: string) =>
         table === "jw_ws_schedule_table_datum_result_scheduleGroupList"
           ? [{ lessonId: 1 }]
           : [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+      *iterateSchedulesByLesson(this: {
+        queryAll: (name: string) => Record<string, unknown>[];
+      }) {
         yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
@@ -58,13 +78,22 @@ describe("static schedule plan", () => {
 
   it("rejects a Schedule without its upstream ScheduleGroup ID", () => {
     const snapshot = {
+      clearCachedRows() {},
+      *iterateAll(
+        this: { queryAll: (name: string) => Record<string, unknown>[] },
+        name: string,
+      ) {
+        yield* this.queryAll(name);
+      },
       queryAll: (table: string) =>
         table === "jw_ws_schedule_table_datum_result_scheduleList"
           ? [{ lessonId: 1 }]
           : [],
       queryGrouped: () => new Map(),
       groupByParent: () => new Map(),
-      *iterateSchedulesByLesson(this: { queryAll: (name: string) => Record<string, unknown>[] }) {
+      *iterateSchedulesByLesson(this: {
+        queryAll: (name: string) => Record<string, unknown>[];
+      }) {
         yield* this.queryAll("jw_ws_schedule_table_datum_result_scheduleList");
       },
     } as unknown as Snapshot;
