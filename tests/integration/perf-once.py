@@ -125,7 +125,7 @@ with TemporaryDirectory() as tmp:
   finally:subprocess.run(["docker","rm","-f",name])
  # Compare business keys independently of database-assigned surrogate IDs.
  for query in [
-  """SELECT (to_jsonb(e) - 'id' - 'organizerId') || jsonb_build_object('normalizedOrganizer', o."normalizedName") FROM "YoungEvent" e LEFT JOIN "YoungOrganizer" o ON o.id=e."organizerId" ORDER BY e."youngId" """,
+  """SELECT (to_jsonb(e) - 'id' - 'organizerId' - 'createdAt') || jsonb_build_object('normalizedOrganizer', o."normalizedName") FROM "YoungEvent" e LEFT JOIN "YoungOrganizer" o ON o.id=e."organizerId" ORDER BY e."youngId" """,
 
   """SELECT to_jsonb(d) - 'id' FROM "Department" d ORDER BY d."jwId" NULLS LAST, d.code, d."nameCn" """,
   """SELECT s."jwId",t."jwId",st."retiredAt" IS NOT NULL FROM "SectionTeacher" st JOIN "Section" s ON s.id=st."sectionId" JOIN "Teacher" t ON t.id=st."teacherId" ORDER BY 1,2 """,

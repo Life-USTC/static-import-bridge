@@ -5,6 +5,7 @@ import type { YoungEventBuild } from "@/static-loader/young-plan";
 
 const events = { findMany: vi.fn() };
 const sources = {
+  findMany: vi.fn(),
   createMany: vi.fn(),
   updateMany: vi.fn(),
   deleteMany: vi.fn(),
@@ -26,6 +27,20 @@ const build = (
 beforeEach(() => {
   vi.resetAllMocks();
   events.findMany.mockResolvedValue([{ id: 93, youngId: "008" }]);
+  sources.findMany.mockResolvedValue([
+    {
+      eventId: 93,
+      role: "sponsor",
+      sourceId: "old",
+      sourceObservedAt: new Date("2029-01-01Z"),
+    },
+    {
+      eventId: 93,
+      role: "organizer",
+      sourceId: "old",
+      sourceObservedAt: new Date("2029-01-01Z"),
+    },
+  ]);
 });
 
 describe("event-local Young organization source writes", () => {
@@ -59,12 +74,8 @@ describe("event-local Young organization source writes", () => {
     expect(sources.deleteMany).toHaveBeenCalledWith({
       where: {
         OR: [
-          { eventId: 93, role: "sponsor", sourceId: { notIn: ["shared"] } },
-          {
-            eventId: 93,
-            role: "organizer",
-            sourceId: { notIn: ["shared", "a,b", "Ａ", "A"] },
-          },
+          { eventId: 93, role: "sponsor", sourceId: "old" },
+          { eventId: 93, role: "organizer", sourceId: "old" },
         ],
       },
     });
@@ -82,7 +93,7 @@ describe("event-local Young organization source writes", () => {
       { sourceObservedAt: at, complete: true },
     );
     expect(sources.createMany).toHaveBeenCalledTimes(2);
-    expect(sources.updateMany).toHaveBeenCalledTimes(2);
+    expect(sources.updateMany).not.toHaveBeenCalled();
     expect(sources.deleteMany).not.toHaveBeenCalled();
   });
 
@@ -99,7 +110,7 @@ describe("event-local Young organization source writes", () => {
     );
     expect(sources.createMany).not.toHaveBeenCalled();
     expect(sources.deleteMany).toHaveBeenCalledWith({
-      where: { OR: [{ eventId: 93, role: "sponsor" }] },
+      where: { OR: [{ eventId: 93, role: "sponsor", sourceId: "old" }] },
     });
   });
 

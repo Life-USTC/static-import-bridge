@@ -64,6 +64,7 @@ export async function syncYoungOrganizations(
   names: NameObservation[],
   eventIds: ReadonlyMap<string, number>,
 ): Promise<void> {
+  const namesById = new Map(names.map((row) => [row.sourceId, row]));
   if (builds.length > 0) {
     // Include observations left by an older worker during schema rollout.
     // Composite-key pagination bounds memory even when history grows.
@@ -81,9 +82,17 @@ export async function syncYoungOrganizations(
       });
       if (!rows.length) break;
       await tx.youngOrganization.createMany({
-        data: [...new Set(rows.map((row) => row.sourceId))].map((sourceId) => ({
-          sourceId,
-        })),
+        data: [...new Set(rows.map((row) => row.sourceId))].map((sourceId) => {
+          const evidence = namesById.get(sourceId);
+          return evidence
+            ? {
+                sourceId,
+                name: evidence.name,
+                nameObservedAt: evidence.observedAt,
+                nameSourceSha256: evidence.sha256,
+              }
+            : { sourceId };
+        }),
         skipDuplicates: true,
       });
       await tx.youngEventOrganizationMember.createMany({

@@ -3,7 +3,6 @@ import { chunks } from "./database-writes";
 import type { YoungEventBuild } from "./young-plan";
 
 const ROLES = ["sponsor", "organizer"] as const;
-type SourceScope = Prisma.YoungEventOrganizationSourceWhereInput;
 type SourceRow = Prisma.YoungEventOrganizationSourceCreateManyInput;
 
 /** Called within the existing import transaction only after the Young freshness gate. */
@@ -27,8 +26,17 @@ export async function syncYoungOrganizationSources(
       select: { id: true, youngId: true },
     });
     for (const row of rows) eventIds.set(row.youngId, row.id);
-    const scopes: SourceScope[] = [];
-    const completeScopes: SourceScope[] = [];
+    const existing = await tx.youngEventOrganizationSource.findMany({
+      where: { eventId: { in: rows.map((row) => row.id) } },
+      select: {
+        eventId: true,
+        role: true,
+        sourceId: true,
+        sourceObservedAt: true,
+      },
+    });
+    const previous = new Map(existing.map((row) => [sourceKey(row), row]));
+    const completeRoles = new Set<string>();
     const sources: SourceRow[] = [];
     for (const build of batch) {
       const eventId = eventIds.get(build.youngId);
@@ -42,11 +50,8 @@ export async function syncYoungOrganizationSources(
         if (observation === undefined) continue;
         const ids = [...new Set(observation.ids)];
         const key = { eventId, role };
-        if (ids.length) scopes.push({ ...key, sourceId: { in: ids } });
         if (options.complete && observation.complete) {
-          completeScopes.push(
-            ids.length ? { ...key, sourceId: { notIn: ids } } : key,
-          );
+          completeRoles.add(`${eventId}:${role}`);
         }
         for (const sourceId of ids) {
           sources.push({
@@ -58,21 +63,46 @@ export async function syncYoungOrganizationSources(
       }
     }
 
-    for (const data of chunks(sources, 500)) {
+    const missing: SourceRow[] = [];
+    const refresh: Prisma.YoungEventOrganizationSourceWhereInput[] = [];
+    for (const source of sources) {
+      const row = previous.get(sourceKey(source));
+      if (!row) missing.push(source);
+      else {
+        previous.delete(sourceKey(source));
+        if (
+          row.sourceObservedAt.getTime() !== options.sourceObservedAt.getTime()
+        ) {
+          refresh.push({
+            eventId: row.eventId,
+            role: row.role,
+            sourceId: row.sourceId,
+          });
+        }
+      }
+    }
+    for (const data of chunks(missing, 500)) {
       await tx.youngEventOrganizationSource.createMany({
         data,
         skipDuplicates: true,
       });
     }
-    for (const OR of chunks(scopes, 250)) {
+    for (const OR of chunks(refresh, 250)) {
       await tx.youngEventOrganizationSource.updateMany({
-        where: { OR, sourceObservedAt: { not: options.sourceObservedAt } },
+        where: { OR },
         data: { sourceObservedAt: options.sourceObservedAt },
       });
     }
-    for (const OR of chunks(completeScopes, 250)) {
+    const stale = [...previous.values()]
+      .filter((row) => completeRoles.has(`${row.eventId}:${row.role}`))
+      .map(({ eventId, role, sourceId }) => ({ eventId, role, sourceId }));
+    for (const OR of chunks(stale, 250)) {
       await tx.youngEventOrganizationSource.deleteMany({ where: { OR } });
     }
   }
   return eventIds;
+}
+
+function sourceKey(row: { eventId: number; role: string; sourceId: string }) {
+  return `${row.eventId}:${row.role}:${row.sourceId}`;
 }
