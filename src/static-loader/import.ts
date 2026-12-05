@@ -290,6 +290,17 @@ async function importSnapshot(
       plan?.adminClassSectionPairs ?? [],
     );
     const exams = forSections(plan?.exams ?? []);
+    if (plan) {
+      // Only changed semesters need child records in the transaction. Counts
+      // and digests already describe the complete source generation.
+      plan.schedules.keepSections(sectionIds);
+      plan.scheduleGroups.length = 0;
+      plan.sectionTeacherPairs.length = 0;
+      plan.teacherAssignments.length = 0;
+      plan.adminClassSectionPairs.length = 0;
+      plan.exams.length = 0;
+    }
+
     console.log(
       `Import groups: ${changed.size} changed, ${groupDigests.size - changed.size} unchanged`,
     );
@@ -413,6 +424,7 @@ async function importSnapshot(
       sectionTeacherPairs,
       sectionDbIds,
     );
+    sectionTeacherPairs.length = 0;
     await step(
       writeTeacherAssignments,
       tx,
@@ -422,6 +434,7 @@ async function importSnapshot(
       teacherLessonTypeMap,
       teacherTitleMap,
     );
+    teacherAssignments.length = 0;
     await step(
       writeAdminClassSections,
       tx,
@@ -429,6 +442,9 @@ async function importSnapshot(
       sectionMap,
       adminClassMap,
     );
+
+    adminClassSectionPairs.length = 0;
+    Bun.gc(true);
 
     await step(async function syncSchedules() {
       for (const batch of chunks([...sectionMap], 500)) {
@@ -478,7 +494,13 @@ async function importSnapshot(
     const importedYoungSyncedAt =
       youngEvents == null
         ? undefined
-        : await step(syncYoungSnapshot, tx, youngEvents, youngSyncedAt, youngNames);
+        : await step(
+            syncYoungSnapshot,
+            tx,
+            youngEvents,
+            youngSyncedAt,
+            youngNames,
+          );
     const databaseRecordCounts = await step(countStats, tx);
     sectionPresenceStats = await step(reconcileSectionPresence, tx, {
       observedAt,

@@ -4,15 +4,31 @@ import type { ScheduleBuild } from "./mappers";
 export class SchedulePlan {
   private readonly sections = new Map<number, Uint8Array>();
   private readonly decoder = new TextDecoder();
+  private page = Buffer.alloc(0);
+  private used = 0;
   count = 0;
 
   addSection(id: number, rows: ReadonlyMap<string, ScheduleBuild>) {
     const lines = Array.from(rows.values(), (row) => JSON.stringify(row));
-    this.sections.set(id, Bun.zstdCompressSync(lines.join("\n"), { level: 1 }));
+    const bytes = Bun.zstdCompressSync(lines.join("\n"), { level: 1 });
+    if (this.page.length - this.used < bytes.length) {
+      this.page = Buffer.allocUnsafe(Math.max(256 * 1024, bytes.length));
+      this.used = 0;
+    }
+    const packed = this.page.subarray(this.used, this.used + bytes.length);
+    packed.set(bytes);
+    this.used += bytes.length;
+    this.sections.set(id, packed);
     this.count += lines.length;
     // A section is already compacted. Release discarded source rows and
     // schedule keys periodically during multi-million-row imports.
     if (this.sections.size % 4096 === 0) Bun.gc(true);
+  }
+
+  keepSections(ids: ReadonlySet<number>): void {
+    for (const id of this.sections.keys()) {
+      if (!ids.has(id)) this.sections.delete(id);
+    }
   }
 
   lines(id: number): string[] {
