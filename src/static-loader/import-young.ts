@@ -60,13 +60,12 @@ async function upsertYoungOrganizers(
   }
 
   if (names.size === 0) return new Map();
-  await tx.youngOrganizer.createMany({
-    data: [...names].map(([normalizedName, name]) => ({
-      name,
-      normalizedName,
-    })),
-    skipDuplicates: true,
-  });
+  for (const batch of chunks([...names], 128)) {
+    await tx.youngOrganizer.createMany({
+      data: batch.map(([normalizedName, name]) => ({ name, normalizedName })),
+      skipDuplicates: true,
+    });
+  }
   const rows = await tx.youngOrganizer.findMany({
     where: { normalizedName: { in: [...names.keys()] } },
     select: { id: true, normalizedName: true },
@@ -140,7 +139,7 @@ export async function syncYoungEvents(
     "onlineMeetingInfo",
     "externalSponsor",
   ];
-  for (const batch of chunks(builds, 500)) {
+  for (const batch of chunks(builds, 100)) {
     await bulkUpsert(
       tx,
       "YoungEvent",
@@ -279,16 +278,37 @@ export async function syncYoungEvents(
   // valid. Only a complete active + ended snapshot may mark them missing; a
   // partial snapshot must not turn a transient fetch gap into a false removal.
   if (!options.complete) return;
-  await tx.youngEvent.updateMany({
-    where:
-      builds.length === 0
-        ? { sourceMissing: false }
-        : {
-            sourceMissing: false,
-            youngId: { notIn: builds.map((build) => build.youngId) },
-          },
-    data: { sourceMissing: true },
-  });
+  if (!builds.length) {
+    await tx.youngEvent.updateMany({
+      where: { sourceMissing: false },
+      data: { sourceMissing: true },
+    });
+    return;
+  }
+  const seen = new Set(builds.map((build) => build.youngId));
+  let cursor: number | undefined;
+  for (;;) {
+    const rows = await tx.youngEvent.findMany({
+      where: {
+        sourceMissing: false,
+        ...(cursor === undefined ? {} : { id: { gt: cursor } }),
+      },
+      select: { id: true, youngId: true },
+      orderBy: { id: "asc" },
+      take: 1000,
+    });
+    if (!rows.length) break;
+    const missing = rows
+      .filter((row) => !seen.has(row.youngId))
+      .map((row) => row.id);
+    if (missing.length)
+      await tx.youngEvent.updateMany({
+        where: { sourceMissing: false, id: { in: missing } },
+        data: { sourceMissing: true },
+      });
+    cursor = rows[rows.length - 1].id;
+    if (rows.length < 1000) break;
+  }
 }
 
 export async function countStats(

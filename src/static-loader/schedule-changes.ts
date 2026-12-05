@@ -13,14 +13,14 @@ export function buildScheduleChanges(
   completeness: SnapshotCompleteness,
   previousPath: string,
   reference: ReturnType<typeof buildAcademicPlan>["reference"],
-  expectedInputDigest: string | undefined,
+  expectedScheduleDigest: string | undefined,
 ): ReturnType<typeof buildAcademicPlan> | undefined {
   const cached = reference.history;
-  if (!cached || !expectedInputDigest) return;
+  if (!cached || !expectedScheduleDigest) return;
   let old: Snapshot | undefined;
   try {
     old = new Snapshot(previousPath);
-    if (old.fingerprint(reference.inputs) !== expectedInputDigest) return;
+    if (old.fingerprint([scheduleTable]) !== expectedScheduleDigest) return;
   } catch {
     return;
   } finally {

@@ -39,19 +39,22 @@ export function loadTeachers(snapshot: Snapshot): TeacherImportPlan {
         `Schedule teacher for section jwId ${sectionJwId} is missing teacherId`,
       );
     }
-    const teacher = mapTeacherFromSchedule(row);
-    if (teacher != null) {
+    const teacherId = asInt(row.teacherId);
+    if (asString(row.personName) && teacherId != null) {
       const semesterCode = asInt(row.semester_id) ?? 0;
-      const key = `${sectionJwId}:${teacher.jwId}:${semesterCode}`;
+      const key = `${sectionJwId}:${teacherId}:${semesterCode}`;
       if (scheduleRowOccurrences.has(key)) continue;
       scheduleRowOccurrences.add(key);
       scheduleOccurrences.push({
         sectionJwId,
         semesterCode,
-        teacher,
+        teacher: mapTeacherFromSchedule(row)!,
       });
     }
   }
+
+  scheduleRowOccurrences.clear();
+  Bun.gc(true);
 
   for (const lesson of scheduleLessons) {
     const sectionJwId = asInt(lesson.id);

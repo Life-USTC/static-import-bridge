@@ -81,8 +81,8 @@ export async function syncYoungOrganizations(
           : {}),
       });
       if (!rows.length) break;
-      await tx.youngOrganization.createMany({
-        data: [...new Set(rows.map((row) => row.sourceId))].map((sourceId) => {
+      const organizations = [...new Set(rows.map((row) => row.sourceId))].map(
+        (sourceId) => {
           const evidence = namesById.get(sourceId);
           return evidence
             ? {
@@ -92,23 +92,28 @@ export async function syncYoungOrganizations(
                 nameSourceSha256: evidence.sha256,
               }
             : { sourceId };
-        }),
-        skipDuplicates: true,
-      });
-      await tx.youngEventOrganizationMember.createMany({
-        data: rows.map((row) => ({
+        },
+      );
+      for (const data of chunks(organizations, 128))
+        await tx.youngOrganization.createMany({ data, skipDuplicates: true });
+      for (const data of chunks(
+        rows.map((row) => ({
           eventId: row.eventId,
           role: row.role,
           organizationSourceId: row.sourceId,
         })),
-        skipDuplicates: true,
-      });
+        128,
+      ))
+        await tx.youngEventOrganizationMember.createMany({
+          data,
+          skipDuplicates: true,
+        });
       cursor = rows[rows.length - 1];
     }
   }
 
   for (const batch of chunks(builds, 500)) {
-    const OR: Prisma.YoungEventOrganizationMemberWhereInput[] = [];
+    const complete = new Map<number, Map<string, Set<string>>>();
     for (const build of batch) {
       for (const role of ROLES) {
         const source = build.organizationSources?.[role];
@@ -118,16 +123,24 @@ export async function syncYoungOrganizations(
           throw new Error(
             "Missing imported Young event for organization membership",
           );
-        OR.push({
-          eventId,
-          role,
-          ...(source.ids.length
-            ? { organizationSourceId: { notIn: source.ids } }
-            : {}),
-        });
+        let roles = complete.get(eventId);
+        if (!roles) {
+          roles = new Map();
+          complete.set(eventId, roles);
+        }
+        roles.set(role, new Set(source.ids));
       }
     }
-    if (OR.length)
+    if (!complete.size) continue;
+    const existing = await tx.youngEventOrganizationMember.findMany({
+      where: { eventId: { in: [...complete.keys()] } },
+      select: { eventId: true, role: true, organizationSourceId: true },
+    });
+    const stale = existing.filter((row) => {
+      const desired = complete.get(row.eventId)?.get(row.role);
+      return desired !== undefined && !desired.has(row.organizationSourceId);
+    });
+    for (const OR of chunks(stale, 128))
       await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
   }
 

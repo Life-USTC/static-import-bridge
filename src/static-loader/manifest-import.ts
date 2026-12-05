@@ -19,7 +19,7 @@ import {
 } from "./manifest";
 import { parseSnapshotGeneratedAt, sameSnapshotTime } from "./validation";
 
-const artifactChunkBytes = 256 * 1024;
+const artifactChunkBytes = 4 * 1024 * 1024;
 
 async function sha256File(path: string) {
   const hash = createHash("sha256");

@@ -67,12 +67,12 @@ export class SemesterHistory {
   read(term: number): History {
     const data = this.plans.get(term);
     if (!data) throw new Error(`No committed history for semester ${term}`);
-    return JSON.parse(
+    const history = JSON.parse(
       new TextDecoder().decode(Bun.zstdDecompressSync(data)),
-      (key, value) =>
-        key === "examDate" && typeof value === "string"
-          ? new Date(value)
-          : value,
-    );
+    ) as History;
+    for (const exam of history.exams) {
+      if (exam.examDate !== undefined) exam.examDate = new Date(exam.examDate);
+    }
+    return history;
   }
 }

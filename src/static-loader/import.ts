@@ -87,6 +87,7 @@ export type AcademicReuse = {
   previous?: {
     academic?: string;
     nonSchedule?: string;
+    schedule?: string;
     snapshotPath: string;
     related?: RelatedCatalogReuse;
     young?: {
@@ -211,7 +212,7 @@ async function importSnapshot(
           completeness,
           previous.snapshotPath,
           previous.reference,
-          previous.academic,
+          previous.schedule,
         )
       : undefined;
   let full = canReuse
@@ -231,6 +232,11 @@ async function importSnapshot(
   ) {
     academic = snapshot.fingerprint(full.reference.inputs);
   }
+  const schedule = canReuse
+    ? previous?.schedule
+    : reuse
+      ? snapshot.fingerprint([scheduleTable])
+      : undefined;
   let reference = full?.reference ?? previous!.reference;
   if (reuse && full && !partial)
     nonSchedule = snapshot.fingerprint(
@@ -412,207 +418,196 @@ async function importSnapshot(
         return semesterId;
       },
     );
-    if (changed.size) {
-      const departmentMap = await step(
-        upsertDepartments,
-        tx,
-        departments,
-        departmentPlaceholders,
-      );
-      const lookupMaps = await step(
-        loadLookupTables,
-        tx,
-        catalogLookups,
-        officialOnlyCourses,
-      );
-      const courseMap = await step(upsertCourses, tx, courses, lookupMaps);
-      const blockedOfficialCourseIds = await findOfficialCourseConflicts(
-        tx,
-        officialKeys,
-      );
-      await upsertCourses(
-        tx,
-        officialOnlyCourses.filter(
-          (course) => !blockedOfficialCourseIds.has(course.jwId),
-        ),
-        lookupMaps,
-        "officialCatalog",
-      );
-      const teacherTitleMap = await step(
-        upsertTeacherTitles,
-        tx,
-        teacherTitles,
-      );
-      const teacherLessonTypeMap = await step(
-        upsertTeacherLessonTypes,
-        tx,
-        teacherLessonTypes,
-      );
-      const examBatchMap = await step(upsertExamBatches, tx, examBatches);
-      const teacherMap = await step(
-        upsertTeachers,
-        tx,
-        teachers,
-        departmentMap,
-      );
-      const campusMap = await step(upsertCampuses, tx, campuses);
-      const roomTypeMap = await step(upsertRoomTypes, tx, roomTypes);
-      const buildingMap = await step(upsertBuildings, tx, buildings, campusMap);
-      const roomMap = await step(
-        upsertRooms,
-        tx,
-        rooms,
-        buildingMap,
-        roomTypeMap,
-      );
-      const adminClassMap = await step(upsertAdminClasses, tx, adminClasses);
-      const examSectionDbIds: number[] = [];
-      if (plan) plan.sections.length = 0;
-      const sectionMap = await step(async function syncSections() {
-        const ids = new Map<number, number>();
-        // Wide section records contain several JSON columns. Convert, bind and
-        // release one batch before creating the next batch's JSON strings.
-        for (let offset = 0; offset < sections.length; offset += 500) {
-          const batch = sections.slice(offset, offset + 500);
-          const written = await upsertSections(
-            tx,
-            batch,
-            semesterMap,
-            departmentMap,
-            courseMap,
-            lookupMaps,
-            campusMap,
-            roomTypeMap,
-          );
-          for (const [jwId, id] of written) ids.set(jwId, id);
-          for (const section of batch) {
-            if (examSemesterJwIds.has(section.semesterCode))
-              examSectionDbIds.push(written.get(section.jwId)!);
-          }
-          if (offset % 4000 === 3500) Bun.gc(true);
-        }
-        sections.length = 0;
-        return ids;
-      });
-      if (
-        plan?.officialProfiles &&
-        (plan.officialProfiles.courses.length ||
-          plan.officialProfiles.sections.length ||
-          plan.officialProfiles.courseIdentityConflicts ||
-          plan.officialProfiles.sectionIdentityConflicts) &&
-        changed.has("official-profiles")
-      ) {
-        const profileStats = await step(
-          upsertOfficialProfiles,
+    const departmentMap = await step(
+      upsertDepartments,
+      tx,
+      departments,
+      departmentPlaceholders,
+    );
+    const lookupMaps = await step(
+      loadLookupTables,
+      tx,
+      catalogLookups,
+      officialOnlyCourses,
+    );
+    const courseMap = await step(upsertCourses, tx, courses, lookupMaps);
+    const blockedOfficialCourseIds = await findOfficialCourseConflicts(
+      tx,
+      officialKeys,
+    );
+    await upsertCourses(
+      tx,
+      officialOnlyCourses.filter(
+        (course) => !blockedOfficialCourseIds.has(course.jwId),
+      ),
+      lookupMaps,
+      "officialCatalog",
+    );
+    const teacherTitleMap = await step(upsertTeacherTitles, tx, teacherTitles);
+    const teacherLessonTypeMap = await step(
+      upsertTeacherLessonTypes,
+      tx,
+      teacherLessonTypes,
+    );
+    const examBatchMap = await step(upsertExamBatches, tx, examBatches);
+    const teacherMap = await step(upsertTeachers, tx, teachers, departmentMap);
+    const campusMap = await step(upsertCampuses, tx, campuses);
+    const roomTypeMap = await step(upsertRoomTypes, tx, roomTypes);
+    const buildingMap = await step(upsertBuildings, tx, buildings, campusMap);
+    const roomMap = await step(
+      upsertRooms,
+      tx,
+      rooms,
+      buildingMap,
+      roomTypeMap,
+    );
+    const adminClassMap = await step(upsertAdminClasses, tx, adminClasses);
+    const examSectionDbIds: number[] = [];
+    if (plan) plan.sections.length = 0;
+    const sectionMap = await step(async function syncSections() {
+      const ids = new Map<number, number>();
+      // Wide section records contain several JSON columns. Convert, bind and
+      // release one batch before creating the next batch's JSON strings.
+      for (let offset = 0; offset < sections.length; offset += 500) {
+        const batch = sections.slice(offset, offset + 500);
+        const written = await upsertSections(
           tx,
-          plan.officialProfiles,
-          blockedOfficialCourseIds,
+          batch,
+          semesterMap,
+          departmentMap,
+          courseMap,
+          lookupMaps,
+          campusMap,
+          roomTypeMap,
         );
-        catalogStats.officialProfiles = profileStats;
+        for (const [jwId, id] of written) ids.set(jwId, id);
+        for (const section of batch) {
+          if (examSemesterJwIds.has(section.semesterCode))
+            examSectionDbIds.push(written.get(section.jwId)!);
+        }
+        if (offset % 4000 === 3500) Bun.gc(true);
       }
-      if (plan?.officialProfiles) {
-        plan.officialProfiles.courses.length = 0;
-        plan.officialProfiles.sections.length = 0;
-      }
-      const scheduleGroupMap = await step(
-        upsertScheduleGroups,
+      sections.length = 0;
+      return ids;
+    });
+    if (
+      plan?.officialProfiles &&
+      (plan.officialProfiles.courses.length ||
+        plan.officialProfiles.sections.length ||
+        plan.officialProfiles.courseIdentityConflicts ||
+        plan.officialProfiles.sectionIdentityConflicts) &&
+      changed.has("official-profiles")
+    ) {
+      const profileStats = await step(
+        upsertOfficialProfiles,
         tx,
-        scheduleGroups,
-        sectionMap,
+        plan.officialProfiles,
+        blockedOfficialCourseIds,
       );
-
-      const sectionDbIds = Array.from(sectionMap.values());
-      await step(async function syncSectionRelations() {
-        const teachersBySection = Map.groupBy(
-          sectionTeacherPairs,
-          (row) => row.sectionJwId,
-        );
-        const assignmentsBySection = Map.groupBy(
-          teacherAssignments,
-          (row) => row.sectionJwId,
-        );
-        const classesBySection = Map.groupBy(
-          adminClassSectionPairs,
-          (row) => row.sectionJwId,
-        );
-        sectionTeacherPairs.length = 0;
-        teacherAssignments.length = 0;
-        adminClassSectionPairs.length = 0;
-        let processed = 0;
-        for (const batch of chunks([...sectionMap], 512)) {
-          const scope = new Map(batch);
-          const take = <T>(bySection: Map<number, T[]>) =>
-            batch.flatMap(([id]) => {
-              const rows = bySection.get(id) ?? [];
-              bySection.delete(id);
-              return rows;
-            });
-          await writeSectionTeachers(
-            tx,
-            scope,
-            teacherMap,
-            take(teachersBySection),
-            [...scope.values()],
-          );
-          await writeTeacherAssignments(
-            tx,
-            take(assignmentsBySection),
-            scope,
-            teacherMap,
-            teacherLessonTypeMap,
-            teacherTitleMap,
-          );
-          await writeAdminClassSections(
-            tx,
-            take(classesBySection),
-            scope,
-            adminClassMap,
-          );
-          processed += batch.length;
-          if (processed >= 4096) {
-            Bun.gc(true);
-            processed = 0;
-          }
-        }
-      });
-      Bun.gc(true);
-
-      await step(async function syncSchedules() {
-        for (const batch of chunks([...sectionMap], 500)) {
-          await writeSchedules(
-            tx,
-            batch.flatMap(([id]) => plan!.schedules.takeRows(id)),
-            sectionMap,
-            scheduleGroupMap,
-            roomMap,
-            teacherMap,
-            batch.map(([, id]) => id),
-          );
-        }
-      });
-      const examMap = await step(
-        upsertExams,
-        tx,
-        exams,
-        sectionMap,
-        examBatchMap,
-      );
-      await step(writeExamRooms, tx, exams, examMap);
-      await step(async function reconcileRemovedSnapshotRows() {
-        await deleteMissingSnapshotRows(
-          tx,
-          "scheduleGroup",
-          sectionDbIds,
-          scheduleGroups.map((group) => group.jwId),
-        );
-        await deleteMissingSnapshotRows(
-          tx,
-          "exam",
-          examSectionDbIds,
-          exams.map((exam) => exam.jwId),
-        );
-      });
+      catalogStats.officialProfiles = profileStats;
     }
+    if (plan?.officialProfiles) {
+      plan.officialProfiles.courses.length = 0;
+      plan.officialProfiles.sections.length = 0;
+    }
+    const scheduleGroupMap = await step(
+      upsertScheduleGroups,
+      tx,
+      scheduleGroups,
+      sectionMap,
+    );
+
+    const sectionDbIds = Array.from(sectionMap.values());
+    await step(async function syncSectionRelations() {
+      const teachersBySection = Map.groupBy(
+        sectionTeacherPairs,
+        (row) => row.sectionJwId,
+      );
+      const assignmentsBySection = Map.groupBy(
+        teacherAssignments,
+        (row) => row.sectionJwId,
+      );
+      const classesBySection = Map.groupBy(
+        adminClassSectionPairs,
+        (row) => row.sectionJwId,
+      );
+      sectionTeacherPairs.length = 0;
+      teacherAssignments.length = 0;
+      adminClassSectionPairs.length = 0;
+      let processed = 0;
+      for (const batch of chunks([...sectionMap], 512)) {
+        const scope = new Map(batch);
+        const take = <T>(bySection: Map<number, T[]>) =>
+          batch.flatMap(([id]) => {
+            const rows = bySection.get(id) ?? [];
+            bySection.delete(id);
+            return rows;
+          });
+        await writeSectionTeachers(
+          tx,
+          scope,
+          teacherMap,
+          take(teachersBySection),
+          [...scope.values()],
+        );
+        await writeTeacherAssignments(
+          tx,
+          take(assignmentsBySection),
+          scope,
+          teacherMap,
+          teacherLessonTypeMap,
+          teacherTitleMap,
+        );
+        await writeAdminClassSections(
+          tx,
+          take(classesBySection),
+          scope,
+          adminClassMap,
+        );
+        processed += batch.length;
+        if (processed >= 4096) {
+          Bun.gc(true);
+          processed = 0;
+        }
+      }
+    });
+    Bun.gc(true);
+
+    await step(async function syncSchedules() {
+      for (const batch of chunks([...sectionMap], 500)) {
+        await writeSchedules(
+          tx,
+          batch.flatMap(([id]) => plan!.schedules.takeRows(id)),
+          sectionMap,
+          scheduleGroupMap,
+          roomMap,
+          teacherMap,
+          batch.map(([, id]) => id),
+        );
+      }
+    });
+    const examMap = await step(
+      upsertExams,
+      tx,
+      exams,
+      sectionMap,
+      examBatchMap,
+    );
+    await step(writeExamRooms, tx, exams, examMap);
+    await step(async function reconcileRemovedSnapshotRows() {
+      await deleteMissingSnapshotRows(
+        tx,
+        "scheduleGroup",
+        sectionDbIds,
+        scheduleGroups.map((group) => group.jwId),
+      );
+      await deleteMissingSnapshotRows(
+        tx,
+        "exam",
+        examSectionDbIds,
+        exams.map((exam) => exam.jwId),
+      );
+    });
     const catalog = await syncRelatedCatalog(
       tx,
       snapshot,
@@ -704,6 +699,7 @@ async function importSnapshot(
     reuse.previous = {
       academic,
       nonSchedule,
+      schedule,
       snapshotPath: config.snapshotPath,
       related,
       young,

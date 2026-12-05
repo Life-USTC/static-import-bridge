@@ -78,8 +78,10 @@ export function buildAcademicPlan(
 
   const { teacherTitles, teacherLessonTypes, examBatches } =
     loadScheduleLookups(snapshot);
+  Bun.gc(true);
 
   const { teachers, catalogTeacherJwIdBySectionName } = loadTeachers(snapshot);
+  Bun.gc(true);
 
   const sections = loadSections(
     snapshot,

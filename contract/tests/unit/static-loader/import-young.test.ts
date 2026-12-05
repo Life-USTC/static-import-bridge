@@ -13,19 +13,27 @@ import {
 } from "@/static-loader/import-young";
 
 const organizer = { createMany: vi.fn(), findMany: vi.fn() };
-const events = { updateMany: vi.fn() };
+const events = { updateMany: vi.fn(), findMany: vi.fn() };
 const tx = {
   youngOrganizer: organizer,
   youngEvent: events,
   staticImportState: { findUnique: vi.fn() },
 } as unknown as Prisma.TransactionClient;
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  events.findMany.mockResolvedValue([]);
+});
 describe("Young static import identity and preservation", () => {
   it("groups equivalent organizer labels by exact normalized identity and preserves observed source timestamps", async () => {
     organizer.findMany.mockResolvedValue([
       { id: "club", normalizedName: "club a" },
     ]);
     const seen = new Date("2035-09-15T02:00:00Z");
+    events.findMany.mockResolvedValue([
+      { id: 1, youngId: "1" },
+      { id: 2, youngId: "2" },
+      { id: 3, youngId: "missing" },
+    ]);
     await syncYoungEvents(
       tx,
       [
@@ -66,7 +74,7 @@ describe("Young static import identity and preservation", () => {
       ["2", "club", seen],
     ]);
     expect(events.updateMany).toHaveBeenCalledWith({
-      where: { sourceMissing: false, youngId: { notIn: ["1", "2"] } },
+      where: { sourceMissing: false, id: { in: [3] } },
       data: { sourceMissing: true },
     });
   });

@@ -81,7 +81,7 @@ export async function syncYoungOrganizationSources(
         }
       }
     }
-    for (const data of chunks(missing, 500)) {
+    for (const data of chunks(missing, 128)) {
       await tx.youngEventOrganizationSource.createMany({
         data,
         skipDuplicates: true,
