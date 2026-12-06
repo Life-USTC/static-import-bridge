@@ -4,6 +4,7 @@ import { asFloat, asInt, asString, type SnapshotRow } from "./snapshot-values";
 const ACTIVE_TABLE = "young_mobile_item_enrolment_list_result_records";
 const ENDED_TABLE = "young_mobile_item_end_list_result_records";
 const SERIES_ITEMS = "young_student_series_items";
+const TITLE_HISTORY = "young_student_title_history";
 const EVENT_PAYLOADS = "young_event_payloads";
 
 /** Only successful Young fetches carry this timestamp; unrelated builders preserve it. */
@@ -385,6 +386,28 @@ function youngEventPlace(row: SnapshotRow): YoungEventPlace | undefined {
   return place.placeInfo != null || place.placeSt != null ? place : undefined;
 }
 
+function mapObservedEvent(data: SnapshotRow, json: string, isActive: boolean) {
+  const dto = asObject(data.itemPlaceDTO);
+  const places = Array.isArray(dto?.places)
+    ? dto.places.flatMap((value: unknown) => {
+        const row = asObject(value);
+        const place = row && youngEventPlace(row);
+        return place ? [place] : [];
+      })
+    : [];
+  const build = mapYoungEventRow(
+    data,
+    isActive,
+    dto && { places, rawItemPlaceDTO: dto },
+    undefined,
+    json,
+  );
+  if (build == null) throw new Error("Missing observed Young activity ID");
+  build.upstreamOrganizerIds = build.organizationSources?.organizer?.ids;
+  build.upstreamSponsorIds = build.organizationSources?.sponsor?.ids;
+  return build;
+}
+
 function addSeriesItems(
   snapshot: Snapshot,
   merged: Map<string, YoungEventBuild>,
@@ -422,32 +445,39 @@ function addSeriesItems(
     )
       continue;
 
-    const dto = asObject(data.itemPlaceDTO);
-    const places = Array.isArray(dto?.places)
-      ? dto.places.flatMap((value: unknown) => {
-          const row = asObject(value);
-          const place = row && youngEventPlace(row);
-          return place ? [place] : [];
-        })
-      : [];
     const isActive =
       observedAt === syncedAt &&
       merged.get(parentId)?.isActive === true &&
       asString(data.itemStatus) === "26" &&
       asString(data.applyStatus) === "26";
-    const build = mapYoungEventRow(
-      data,
-      isActive,
-      dto && { places, rawItemPlaceDTO: dto },
-      undefined,
-      json,
-    );
-    if (build == null) throw new Error("Missing Young series activity ID");
-    build.upstreamOrganizerIds = build.organizationSources?.organizer?.ids;
-    build.upstreamSponsorIds = build.organizationSources?.sponsor?.ids;
-    observed.set(youngId, { observedAt, build });
+    observed.set(youngId, {
+      observedAt,
+      build: mapObservedEvent(data, json, isActive),
+    });
   }
   for (const [id, { build }] of observed) merged.set(id, build);
+}
+
+function addTitleHistory(
+  snapshot: Snapshot,
+  merged: Map<string, YoungEventBuild>,
+) {
+  if (!snapshot.hasTable(TITLE_HISTORY)) return;
+  for (const row of snapshot.queryAll(TITLE_HISTORY)) {
+    const { young_id: youngId, payload_json: json } = row;
+    if (typeof youngId !== "string" || typeof json !== "string") {
+      throw new Error("Invalid Young title-history observation");
+    }
+    const data = asObject(JSON.parse(json));
+    if (data?.id !== youngId) {
+      throw new Error(
+        "Young title-history observation does not match its activity ID",
+      );
+    }
+    if (!merged.has(youngId)) {
+      merged.set(youngId, mapObservedEvent(data, json, false));
+    }
+  }
 }
 
 /**
@@ -536,5 +566,6 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
   }
   if (payloads?.size) throw new Error("Young source payload has no matching record");
   addSeriesItems(snapshot, merged, metadata.young_events_synced_at);
+  addTitleHistory(snapshot, merged);
   return [...merged.values()];
 }
