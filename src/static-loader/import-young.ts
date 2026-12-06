@@ -271,19 +271,17 @@ export async function syncYoungEvents(
     );
   }
 
-  // Keep rows that disappeared from the source so links and subscriptions stay
-  // valid. Only a complete active + ended snapshot may mark them missing; a
-  // partial snapshot must not turn a transient fetch gap into a false removal.
+  // A complete snapshot can retire signup membership without discarding the
+  // last observed upstream status, detail, or subscriptions.
   if (!options.complete) return;
   await tx.youngEvent.updateMany({
-    where:
-      builds.length === 0
-        ? { sourceMissing: false }
-        : {
-            sourceMissing: false,
-            youngId: { notIn: builds.map((build) => build.youngId) },
-          },
-    data: { sourceMissing: true },
+    where: {
+      OR: [{ sourceMissing: false }, { isActive: true }],
+      ...(builds.length > 0
+        ? { youngId: { notIn: builds.map((build) => build.youngId) } }
+        : {}),
+    },
+    data: { sourceMissing: true, isActive: false },
   });
 }
 

@@ -1,16 +1,17 @@
 - id: young-event.snapshot-authoritative
   category: consistency
-  rule: A complete snapshot marks absent events sourceMissing with lastSeenAt and keeps their rows. It
-    never infers cancellation. Incomplete snapshots leave existing rows unchanged.
+  rule: A complete snapshot moves absent events out of signup membership and marks them sourceMissing.
+    It preserves their rows, prior lastSeenAt and last observed activity and signup statuses.
+    Incomplete snapshots leave existing rows unchanged.
   acceptance:
     given: Two previously observed published events exist and a later source is incomplete, complete with
       one event, empty, or reintroduces an absent event.
     when: The real snapshot gate and Young importer reconcile these sources in a database transaction.
     then:
     - Incomplete snapshots leave rows unchanged.
-    - Complete missing and empty sources retain rows with sourceMissing=true and prior lastSeenAt, without
-      inferring cancellation.
-    - Observed and reappearing events update lastSeenAt and clear sourceMissing.
+    - Complete missing and empty sources retain rows with sourceMissing=true, isActive=false and prior
+      lastSeenAt, including rows previously marked missing.
+    - Observed and reappearing events update lastSeenAt, clear sourceMissing and use current signup membership.
     test:
       file: tests/integration/young-source-contract.test.ts
       name: young-event.snapshot-authoritative
