@@ -1,6 +1,7 @@
 import { describe } from "vitest";
 import type { Prisma } from "@/generated/prisma-node/client";
 import { bulkUpsert, syncJoinPairs } from "@/static-loader/database-writes";
+import { upsertDepartments } from "@/static-loader/import-lookups";
 import { upsertAdminClasses } from "@/static-loader/import-infrastructure";
 import {
   syncYoungEvents,
@@ -10,6 +11,7 @@ import type { ScheduleBuild } from "@/static-loader/mappers";
 import {
   writeAdminClassSections,
   writeSectionTeachers,
+  writeTeacherAssignments,
 } from "@/static-loader/relation-writes";
 import { writeSchedules } from "@/static-loader/schedule-writes";
 import { staticImporterTest as it } from "../shared/static-importer-fixture";
@@ -71,6 +73,52 @@ describe("static import write churn", () => {
           ),
         ).resolves.toEqual([{ exists: false }]);
       });
+    });
+  });
+
+  it("batches department identities and skips unchanged rows", {
+    tags: ["@StaticImport/Service"],
+  }, async ({ importer, expect }) => {
+    const build = { jwId: 71001, code: "batch-department", nameCn: "测试院系", nameEn: "Department", isCollege: true };
+    const placeholders = [{ code: "unresolved", nameCn: "待定院系" }];
+    await importer.$transaction(async tx => {
+      const first = await upsertDepartments(tx, [build], placeholders);
+      const id = first.get(build.code)!;
+      const before = await tupleId(tx, "Department", `"id" = ${id}`);
+      expect(await upsertDepartments(tx, [{ ...build, nameEn: undefined }], placeholders)).toEqual(first);
+      expect(await tupleId(tx, "Department", `"id" = ${id}`)).toBe(before);
+      expect(await tx.department.count({ where: { code: "unresolved", jwId: null } })).toBe(1);
+      await upsertDepartments(tx, [{ ...build, nameCn: "更名院系" }], []);
+      expect(await tx.department.findUniqueOrThrow({ where: { id }, select: { nameCn: true, nameEn: true } })).toEqual({
+        nameCn: "更名院系", nameEn: "Department",
+      });
+    });
+  });
+
+  it("preserves unchanged teacher assignments and clears removed optional values", {
+    tags: ["@StaticImport/Service"],
+  }, async ({ importer, expect }) => {
+    await importer.$transaction(async tx => {
+      const course = await tx.course.create({ data: { jwId: 71002, code: "assignment", nameCn: "授课" } });
+      const section = await tx.section.create({ data: { jwId: 71002, code: "assignment", courseId: course.id } });
+      const teacher = await tx.teacher.create({ data: { jwId: 71002, nameCn: "教师" } });
+      const sections = new Map([[section.jwId, section.id]]);
+      const teachers = new Map([[teacher.jwId, teacher.id]]);
+      const build = { sectionJwId: section.jwId, teacherJwId: teacher.jwId, nameCn: teacher.nameCn,
+        role: "primary", period: 2, weekIndices: [1, 2], weekIndicesMsg: "1-2" };
+      const write = (rows: typeof build[] | Omit<typeof build, "role" | "period" | "weekIndices" | "weekIndicesMsg">[]) =>
+        writeTeacherAssignments(tx, rows, sections, teachers, new Map(), new Map());
+      await write([build]);
+      const row = await tx.teacherAssignment.findFirstOrThrow({ where: { sectionId: section.id } });
+      const firstTuple = await tupleId(tx, "TeacherAssignment", `"id" = ${row.id}`);
+      await write([build]);
+      expect(await tupleId(tx, "TeacherAssignment", `"id" = ${row.id}`)).toBe(firstTuple);
+      await write([{ sectionJwId: section.jwId, teacherJwId: teacher.jwId, nameCn: teacher.nameCn }]);
+      expect(await tx.teacherAssignment.findUniqueOrThrow({ where: { id: row.id }, select: {
+        role: true, period: true, weekIndices: true, weekIndicesMsg: true,
+      } })).toEqual({ role: null, period: null, weekIndices: null, weekIndicesMsg: null });
+      await write([]);
+      expect(await tx.teacherAssignment.count({ where: { sectionId: section.id } })).toBe(0);
     });
   });
 

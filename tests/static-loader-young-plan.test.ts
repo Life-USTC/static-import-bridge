@@ -36,6 +36,101 @@ function fakeSnapshot({
 }
 
 describe("static young event plan", () => {
+  it("keeps student title search records outside the active list", () => {
+    const entry = (id: string, name: string) => ({
+      young_id: id,
+      payload_json: JSON.stringify({
+        id,
+        itemName: name,
+        itemStatus: 28,
+        organizer: ["source,opaque", "another"],
+        itemPlaceDTO: { places: [{ placeInfo: "3A102" }] },
+      }),
+    });
+    const events = loadYoungEvents(
+      fakeSnapshot({
+        tables: {
+          [ACTIVE_TABLE]: [{ id: "active", itemName: "Active list" }],
+          [ENDED_TABLE]: [],
+          young_student_title_history: [
+            entry("active", "Older title"),
+            entry("historic", "Archive"),
+          ],
+        },
+      }),
+    );
+    expect(events).toHaveLength(2);
+    expect(events?.[0]).toMatchObject({
+      youngId: "active",
+      name: "Active list",
+      isActive: true,
+    });
+    expect(events?.[1]).toMatchObject({
+      youngId: "historic",
+      name: "Archive",
+      isActive: false,
+      upstreamOrganizerIds: ["source,opaque", "another"],
+      places: [{ placeInfo: "3A102" }],
+    });
+  });
+
+  it("imports public series sessions and keeps the current student lists authoritative", () => {
+    const byId = (
+      id: string,
+      parent: string,
+      observedAt: string,
+      data = {},
+    ) => ({
+      parent_id: parent,
+      young_id: id,
+      observed_at: observedAt,
+      payload_json: JSON.stringify({
+        id,
+        pid: parent,
+        itemStatus: 26,
+        applyStatus: 26,
+        organizer: ["01", "02"],
+        itemPlaceDTO: { places: [{ placeInfo: "3A102" }] },
+        ...data,
+      }),
+    });
+    const observed = "2026-09-15T01:00:00+00:00";
+    const events = loadYoungEvents(
+      fakeSnapshot({
+        tables: {
+          [ACTIVE_TABLE]: [
+            { id: "ongoing" },
+            { id: "regular", itemName: "Official list" },
+          ],
+          [ENDED_TABLE]: [{ id: "finished" }],
+          young_student_series_items: [
+            byId("new", "ongoing", observed),
+            byId("recently-closed", "ongoing", observed, { applyStatus: 28 }),
+            byId("stale", "ongoing", "2026-09-14T01:00:00+00:00"),
+            byId("history", "finished", observed),
+            byId("regular", "finished", observed, {
+              itemName: "Alternate row",
+            }),
+          ],
+        },
+      }),
+    );
+    expect(events).toHaveLength(7);
+    const lookup = (id: string) =>
+      events?.find((event) => event.youngId === id);
+    expect(lookup("new")).toMatchObject({
+      isActive: true,
+      upstreamOrganizerIds: ["01", "02"],
+      places: [{ placeInfo: "3A102" }],
+    });
+    for (const id of ["recently-closed", "stale", "history"])
+      expect(lookup(id)?.isActive).toBe(false);
+    expect(lookup("regular")).toMatchObject({
+      name: "Official list",
+      isActive: true,
+    });
+  });
+
   it("only marks snapshots complete when both event tables are present", () => {
     expect(
       isYoungEventsSnapshotComplete(
@@ -150,6 +245,49 @@ describe("static young event plan", () => {
     expect(raw).not.toHaveProperty("store_id");
     expect(raw).not.toHaveProperty("fetch_id");
     expect(raw).not.toHaveProperty("position");
+  });
+
+  it("uses the original JSON for the correct fetch and retains its types", () => {
+    const original =
+      '{"id":"same","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"nullable":null,"large":1296303965593841666}';
+    const tables = {
+      [ACTIVE_TABLE]: [{ id: "same", fetch_id: 3, itemLimitNum: "8" }],
+      [ENDED_TABLE]: [{ id: "same", fetch_id: 2, itemLimitNum: "7" }],
+      young_event_payloads: [
+        {
+          young_id: "same",
+          fetch_id: 2,
+          payload_json: '{"id":"same","itemLimitNum":7}',
+        },
+        { young_id: "same", fetch_id: 3, payload_json: original },
+      ],
+    };
+    const [event] = loadYoungEvents(fakeSnapshot({ tables })) ?? [];
+    expect(event?.isActive).toBe(true);
+    expect(event?.limitNum).toBe(8);
+    expect(event?.rawJson).toBe(original);
+  });
+
+  it("rejects an incomplete or mismatched original JSON table", () => {
+    const tables = {
+      [ACTIVE_TABLE]: [{ id: "expected", fetch_id: 3 }],
+      young_event_payloads: [],
+    };
+    expect(() => loadYoungEvents(fakeSnapshot({ tables }))).toThrow(
+      "Missing Young source payload",
+    );
+    expect(() =>
+      loadYoungEvents(
+        fakeSnapshot({
+          tables: {
+            ...tables,
+            young_event_payloads: [
+              { young_id: "expected", fetch_id: 3, payload_json: '{"id":"other"}' },
+            ],
+          },
+        }),
+      ),
+    ).toThrow("Young source payload does not match its event");
   });
 
   it("preserves inline organizer arrays and comma-containing names without inferring pairs", () => {

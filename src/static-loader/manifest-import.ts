@@ -30,16 +30,10 @@ async function sha256File(path: string) {
   return hash.digest("hex");
 }
 
-async function writeVerifiedArtifact(
-  source: Readable,
-  path: string,
-  expected: { size: number; sha256: string },
-  gzip = false,
-) {
-  const temporary = `${path}.${randomUUID()}.partial`;
+function verifyArtifact(expected: { size: number; sha256: string }) {
   const digest = createHash("sha256");
   let size = 0;
-  const verify = new Transform({
+  return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       size += chunk.length;
       if (size > expected.size) {
@@ -49,28 +43,14 @@ async function writeVerifiedArtifact(
       digest.update(chunk);
       callback(null, chunk);
     },
+    flush(callback) {
+      if (size !== expected.size || digest.digest("hex") !== expected.sha256) {
+        callback(new Error("Snapshot digest or size does not match manifest"));
+        return;
+      }
+      callback();
+    },
   });
-  try {
-    const output = createWriteStream(temporary, {
-      highWaterMark: artifactChunkBytes,
-    });
-    if (gzip) {
-      await pipeline(
-        source,
-        createGunzip({ chunkSize: artifactChunkBytes }),
-        verify,
-        output,
-      );
-    } else {
-      await pipeline(source, verify, output);
-    }
-    if (size !== expected.size || digest.digest("hex") !== expected.sha256) {
-      throw new Error("Snapshot digest or size does not match manifest");
-    }
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
 }
 
 async function validArtifact(path: string, sha256: string, size: number) {
@@ -96,34 +76,46 @@ export async function materializeManifestSnapshot(input: {
   }
   await rm(raw, { force: true });
   const compressed = `${cacheDir}/${manifest.compressedSnapshot.sha256}.sqlite.gz`;
-  if (
-    !(await validArtifact(
-      compressed,
-      manifest.compressedSnapshot.sha256,
-      manifest.compressedSnapshot.size,
-    ))
-  ) {
-    await rm(compressed, { force: true });
+  let source: Readable;
+  // Older workers left a compressed cache. Verify it while decompressing,
+  // so a retry can still use it without a separate validation pass.
+  const haveCompressed = existsSync(compressed);
+  if (haveCompressed) {
+    source = createReadStream(compressed, {
+      highWaterMark: artifactChunkBytes,
+    });
+  } else {
     const response = await fetchImpl(
       snapshotArtifactUrl(input.manifestUrl, manifest.compressedSnapshot.url),
     );
     if (!response.ok || !response.body) {
       throw new Error(`Snapshot download failed (HTTP ${response.status})`);
     }
-    await writeVerifiedArtifact(
-      Readable.fromWeb(
-        response.body as unknown as import("node:stream/web").ReadableStream,
-      ),
-      compressed,
-      manifest.compressedSnapshot,
+    source = Readable.fromWeb(
+      response.body as unknown as import("node:stream/web").ReadableStream,
     );
   }
-  await writeVerifiedArtifact(
-    createReadStream(compressed, { highWaterMark: artifactChunkBytes }),
-    raw,
-    manifest.snapshot,
-    true,
-  );
+
+  const temporary = `${raw}.${randomUUID()}.partial`;
+  try {
+    await pipeline(
+      source,
+      verifyArtifact(manifest.compressedSnapshot),
+      createGunzip({ chunkSize: artifactChunkBytes }),
+      verifyArtifact(manifest.snapshot),
+      createWriteStream(temporary, { highWaterMark: artifactChunkBytes }),
+    );
+    await rename(temporary, raw);
+  } catch (error) {
+    if (haveCompressed) {
+      await rm(temporary, { force: true });
+      await rm(compressed, { force: true });
+      return materializeManifestSnapshot(input);
+    }
+    throw error;
+  } finally {
+    await rm(temporary, { force: true });
+  }
   return raw;
 }
 

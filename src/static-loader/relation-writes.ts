@@ -1,4 +1,4 @@
-import type { Prisma } from "../generated/prisma-node/client";
+import { Prisma } from "../generated/prisma-node/client";
 import { chunks, syncJoinPairs } from "./database-writes";
 import type {
   AdminClassSectionPair,
@@ -38,29 +38,37 @@ export async function writeSectionTeachers(
     resolved.map((pair) => ({ a: pair.sectionId, b: pair.teacherId })),
   );
 
-  const now = new Date();
-  for (const chunk of chunks(resolved, 1000)) {
-    const tuples = chunk
-      .map((pair) => `(${pair.sectionId},${pair.teacherId})`)
-      .join(",");
-    await tx.$executeRawUnsafe(
-      `UPDATE "SectionTeacher" SET "retiredAt" = NULL, "updatedAt" = $1 WHERE ("sectionId","teacherId") IN (${tuples}) AND "retiredAt" IS NOT NULL`,
-      now,
-    );
+  const desired = new Map(
+    resolved.map((row) => [`${row.sectionId}:${row.teacherId}`, row]),
+  );
+  const retire: number[] = [];
+  const reactivate: number[] = [];
+  for (const ids of chunks(sectionDbIds, 1000)) {
+    const existing = await tx.sectionTeacher.findMany({
+      where: { sectionId: { in: ids } },
+      select: { id: true, sectionId: true, teacherId: true, retiredAt: true },
+    });
+    for (const row of existing) {
+      const active = desired.delete(`${row.sectionId}:${row.teacherId}`);
+      if (active && row.retiredAt !== null) reactivate.push(row.id);
+      if (!active && row.retiredAt === null) retire.push(row.id);
+    }
   }
-  for (const chunk of chunks(resolved, 1000)) {
-    await tx.sectionTeacher.createMany({
-      data: chunk.map((pair) => ({ ...pair, retiredAt: null })),
-      skipDuplicates: true,
+  const now = new Date();
+  for (const ids of chunks(reactivate, 1000)) {
+    await tx.sectionTeacher.updateMany({
+      where: { id: { in: ids } },
+      data: { retiredAt: null },
     });
   }
-  for (const sectionChunk of chunks(sectionDbIds, 1000)) {
-    const sectionIds = sectionChunk.join(",");
-    await tx.$executeRawUnsafe(
-      `UPDATE "SectionTeacher" SET "retiredAt" = $1, "updatedAt" = $2 WHERE "sectionId" IN (${sectionIds}) AND "retiredAt" IS NULL AND ("sectionId","teacherId") NOT IN (SELECT "A","B" FROM "_SectionTeachers" WHERE "A" IN (${sectionIds}))`,
-      now,
-      now,
-    );
+  for (const ids of chunks(retire, 1000)) {
+    await tx.sectionTeacher.updateMany({
+      where: { id: { in: ids } },
+      data: { retiredAt: now },
+    });
+  }
+  for (const data of chunks([...desired.values()], 1000)) {
+    await tx.sectionTeacher.createMany({ data, skipDuplicates: true });
   }
 }
 
@@ -72,48 +80,101 @@ export async function writeTeacherAssignments(
   teacherLessonTypeMap: Map<number, number>,
   teacherTitleMap: Map<number, number>,
 ): Promise<void> {
-  const resolved = builds.map((build) => ({
-    teacherId: requiredId(
-      teacherMap,
-      build.teacherJwId,
-      `Teacher jwId ${build.teacherJwId} for Section jwId ${build.sectionJwId}`,
-    ),
-    sectionId: requiredId(
-      sectionMap,
-      build.sectionJwId,
-      `Section jwId ${build.sectionJwId} for TeacherAssignment`,
-    ),
-    role: build.role,
-    period: build.period,
-    weekIndices: build.weekIndices,
-    weekIndicesMsg: build.weekIndicesMsg,
-    teacherLessonTypeId:
-      build.teacherLessonTypeId == null
-        ? undefined
-        : requiredId(
-            teacherLessonTypeMap,
-            build.teacherLessonTypeId,
-            `TeacherLessonType jwId ${build.teacherLessonTypeId}`,
-          ),
-    teacherTitleId:
-      build.teacherTitleJwId == null
-        ? undefined
-        : requiredId(
-            teacherTitleMap,
-            build.teacherTitleJwId,
-            `TeacherTitle jwId ${build.teacherTitleJwId}`,
-          ),
-  }));
-  const unique = uniqueBy(
-    resolved,
-    (row) => `${row.sectionId}:${row.teacherId}`,
-  );
-
-  await tx.teacherAssignment.deleteMany({
-    where: { sectionId: { in: Array.from(sectionMap.values()) } },
-  });
-  for (const chunk of chunks(unique, 1000)) {
-    await tx.teacherAssignment.createMany({ data: chunk });
+  const desired = new Map<string, Prisma.TeacherAssignmentCreateManyInput>();
+  for (const build of builds) {
+    const row = {
+      teacherId: requiredId(
+        teacherMap,
+        build.teacherJwId,
+        `Teacher jwId ${build.teacherJwId} for Section jwId ${build.sectionJwId}`,
+      ),
+      sectionId: requiredId(
+        sectionMap,
+        build.sectionJwId,
+        `Section jwId ${build.sectionJwId} for TeacherAssignment`,
+      ),
+      role: build.role ?? null,
+      period: build.period ?? null,
+      weekIndices: build.weekIndices ?? Prisma.DbNull,
+      weekIndicesMsg: build.weekIndicesMsg ?? null,
+      teacherLessonTypeId:
+        build.teacherLessonTypeId == null
+          ? null
+          : requiredId(
+              teacherLessonTypeMap,
+              build.teacherLessonTypeId,
+              `TeacherLessonType jwId ${build.teacherLessonTypeId}`,
+            ),
+      teacherTitleId:
+        build.teacherTitleJwId == null
+          ? null
+          : requiredId(
+              teacherTitleMap,
+              build.teacherTitleJwId,
+              `TeacherTitle jwId ${build.teacherTitleJwId}`,
+            ),
+    };
+    const key = `${row.sectionId}:${row.teacherId}`;
+    if (!desired.has(key)) desired.set(key, row);
+  }
+  const removed: number[] = [];
+  for (const ids of chunks([...sectionMap.values()], 1000)) {
+    const existing = await tx.teacherAssignment.findMany({
+      where: { sectionId: { in: ids } },
+    });
+    const updates = new Map<
+      string,
+      {
+        data: Prisma.TeacherAssignmentUpdateManyMutationInput;
+        ids: number[];
+      }
+    >();
+    for (const previous of existing) {
+      const key = `${previous.sectionId}:${previous.teacherId}`;
+      const next = desired.get(key);
+      if (!next) {
+        removed.push(previous.id);
+        continue;
+      }
+      desired.delete(key);
+      const weeks =
+        next.weekIndices === Prisma.DbNull ? null : next.weekIndices;
+      if (
+        previous.role !== next.role ||
+        previous.period !== next.period ||
+        previous.weekIndicesMsg !== next.weekIndicesMsg ||
+        previous.teacherLessonTypeId !== next.teacherLessonTypeId ||
+        previous.teacherTitleId !== next.teacherTitleId ||
+        JSON.stringify(previous.weekIndices) !== JSON.stringify(weeks)
+      ) {
+        const data = {
+          role: next.role,
+          period: next.period,
+          weekIndices: next.weekIndices,
+          weekIndicesMsg: next.weekIndicesMsg,
+          teacherLessonTypeId: next.teacherLessonTypeId,
+          teacherTitleId: next.teacherTitleId,
+        };
+        const updateKey = JSON.stringify({ ...data, weekIndices: weeks });
+        const group = updates.get(updateKey);
+        if (group) group.ids.push(previous.id);
+        else updates.set(updateKey, { data, ids: [previous.id] });
+      }
+    }
+    for (const { data, ids: changedIds } of updates.values()) {
+      for (const batch of chunks(changedIds, 1000)) {
+        await tx.teacherAssignment.updateMany({
+          where: { id: { in: batch } },
+          data,
+        });
+      }
+    }
+  }
+  for (const ids of chunks(removed, 1000)) {
+    await tx.teacherAssignment.deleteMany({ where: { id: { in: ids } } });
+  }
+  for (const data of chunks([...desired.values()], 1000)) {
+    await tx.teacherAssignment.createMany({ data });
   }
 }
 

@@ -15,15 +15,17 @@ type BulkUpsertOptions = {
   updateWhenTrue?: string;
 };
 
-export function chunks<T>(array: T[], size: number): T[][] {
+export function chunks<T>(array: readonly T[], size: number): Iterable<T[]> {
   if (!Number.isSafeInteger(size) || size <= 0) {
     throw new Error("Chunk size must be a positive integer");
   }
-  const result: T[][] = [];
-  for (let index = 0; index < array.length; index += size) {
-    result.push(array.slice(index, index + size));
+  return batches();
+
+  function* batches() {
+    for (let index = 0; index < array.length; index += size) {
+      yield array.slice(index, index + size);
+    }
   }
-  return result;
 }
 
 function assertSqlIdentifier(value: string, description: string): void {
@@ -53,10 +55,16 @@ export async function syncJoinPairs(
   pairs: Array<{ a: number; b: number }>,
 ): Promise<void> {
   assertSqlIdentifier(table, "join table name");
+  const desiredByOwner = new Map<number, Array<{ a: number; b: number }>>();
+  for (const pair of pairs) {
+    const owner = scopeColumn === "A" ? pair.a : pair.b;
+    const desired = desiredByOwner.get(owner);
+    if (desired) desired.push(pair);
+    else desiredByOwner.set(owner, [pair]);
+  }
   for (const scopeChunk of chunks(scopeIds, 1000)) {
-    const scopeSet = new Set(scopeChunk);
-    const scopedPairs = pairs.filter((pair) =>
-      scopeSet.has(scopeColumn === "A" ? pair.a : pair.b),
+    const scopedPairs = [...new Set(scopeChunk)].flatMap(
+      owner => desiredByOwner.get(owner) ?? [],
     );
     const keepClause =
       scopedPairs.length === 0

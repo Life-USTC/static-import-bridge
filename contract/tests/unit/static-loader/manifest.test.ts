@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -72,6 +78,42 @@ describe("static snapshot manifest", () => {
       });
       expect(second).toBe(first);
       expect(downloads).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("never publishes unverified bytes and retries after a corrupt legacy cache", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "snapshot-manifest-test-"));
+    const raw = Buffer.from("SQLite format 3\0fixture");
+    const compressed = gzipSync(raw);
+    const manifest = fixture(raw, compressed);
+    // A gzip header change leaves both the decompressed bytes and size intact.
+    const wrongArchive = Buffer.from(compressed);
+    wrongArchive[9] ^= 1;
+    const cache = join(
+      directory,
+      manifest.compressedSnapshot.sha256 + ".sqlite.gz",
+    );
+    writeFileSync(cache, wrongArchive);
+    const input = {
+      manifest,
+      manifestUrl: "https://static.example.test/snapshot-manifest.json",
+      cacheDir: directory,
+    };
+    try {
+      await expect(
+        materializeManifestSnapshot({
+          ...input,
+          fetchImpl: async () => new Response(wrongArchive),
+        }),
+      ).rejects.toThrow("Snapshot digest or size does not match manifest");
+      expect(readdirSync(directory)).toEqual([]);
+      const file = await materializeManifestSnapshot({
+        ...input,
+        fetchImpl: async () => new Response(compressed),
+      });
+      expect(readFileSync(file)).toEqual(raw);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

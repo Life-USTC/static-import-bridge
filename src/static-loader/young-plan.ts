@@ -3,6 +3,9 @@ import { asFloat, asInt, asString, type SnapshotRow } from "./snapshot-values";
 
 const ACTIVE_TABLE = "young_mobile_item_enrolment_list_result_records";
 const ENDED_TABLE = "young_mobile_item_end_list_result_records";
+const SERIES_ITEMS = "young_student_series_items";
+const TITLE_HISTORY = "young_student_title_history";
+const EVENT_PAYLOADS = "young_event_payloads";
 
 /** Only successful Young fetches carry this timestamp; unrelated builders preserve it. */
 export function youngSnapshotSyncedAt(snapshot: Snapshot): Date | undefined {
@@ -49,6 +52,7 @@ function asShanghaiDateTime(value: unknown): Date | undefined {
 }
 
 function asBinaryFlag(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
   const text = asString(value);
   if (text === "1") return true;
   if (text === "0") return false;
@@ -103,10 +107,19 @@ function upstreamColumns(row: SnapshotRow): Record<string, unknown> {
   );
 }
 
+export const YOUNG_ORGANIZATION_ROLES = [
+  "sponsor",
+  "organizer",
+  "organizing_unit",
+] as const;
+
 export type YoungEventBuild = {
   /** Role-local ID tokens only; missing roles have unknown source membership. */
   organizationSources?: Partial<
-    Record<"sponsor" | "organizer", { ids: string[]; complete: boolean }>
+    Record<
+      (typeof YOUNG_ORGANIZATION_ROLES)[number],
+      { ids: string[]; complete: boolean }
+    >
   >;
   categoryCode?: string;
   moduleCode?: string;
@@ -246,6 +259,7 @@ function mapYoungEventRow(
   isActive: boolean,
   placeSnapshot?: YoungPlaceSnapshot,
   organizerSourceArrays?: OrganizerSourceArrays,
+  originalJson?: string,
 ): YoungEventBuild | null {
   const youngId = asString(row.id);
   if (youngId == null) return null;
@@ -264,12 +278,22 @@ function mapYoungEventRow(
     raw[field] = values;
   }
   if (placeSnapshot) raw.itemPlaceDTO = placeSnapshot.rawItemPlaceDTO;
+  const unitId =
+    typeof raw.businessDeptId === "string"
+      ? raw.businessDeptId.trim()
+      : undefined;
+  const unitName = raw.businessDeptName ?? raw.bussinessDeptName;
 
   return {
     youngId,
     organizationSources: {
       sponsor: organizationSourceIds(raw.sponsor),
       organizer: organizationSourceIds(raw.organizer),
+      organizing_unit: unitId
+        ? { ids: [unitId], complete: true }
+        : raw.businessDeptId === ""
+          ? { ids: [], complete: true }
+          : undefined,
     },
     categoryCode: asString(row.itemCategory),
     moduleCode: asString(row.module),
@@ -288,7 +312,7 @@ function mapYoungEventRow(
     externalSponsor: externalSponsor(row.ewSponsor),
     name: asString(row.itemName) ?? youngId,
     category: asString(row.itemCategory_dictText),
-    department: asString(row.businessDeptName),
+    department: typeof unitName === "string" ? unitName : undefined,
     organizer:
       asString(row.organizer_dictText) ?? asString(row.sponsor_dictText),
     status: asString(row.itemStatus_dictText),
@@ -305,7 +329,7 @@ function mapYoungEventRow(
     applyStartAt: asShanghaiDateTime(row.applySt),
     applyEndAt: asShanghaiDateTime(row.applyEt),
     isActive,
-    rawJson: JSON.stringify(raw),
+    rawJson: originalJson ?? JSON.stringify(raw),
     description: asString(row.baseContent),
     participationNotes: asString(row.conceive),
     activityLevel: asString(row.activityLevel_dictText),
@@ -327,6 +351,154 @@ function mapYoungEventRow(
     updatedAtUpstream: asShanghaiDateTime(row.updateTime),
     places: placeSnapshot?.places,
   };
+}
+
+function eventPayloadKey(fetchId: unknown, youngId: unknown): string {
+  if (
+    typeof fetchId !== "number" ||
+    !Number.isSafeInteger(fetchId) ||
+    fetchId <= 0 ||
+    typeof youngId !== "string" ||
+    !youngId
+  ) {
+    throw new Error("Invalid Young source payload identity");
+  }
+  return `${fetchId}:${youngId}`;
+}
+
+function loadEventPayloads(
+  snapshot: Snapshot,
+): Map<string, string> | undefined {
+  if (!snapshot.hasTable(EVENT_PAYLOADS)) return undefined;
+  const payloads = new Map<string, string>();
+  for (const row of snapshot.queryAll(EVENT_PAYLOADS)) {
+    const key = eventPayloadKey(row.fetch_id, row.young_id);
+    const json = row.payload_json;
+    if (typeof json !== "string" || payloads.has(key)) {
+      throw new Error("Invalid or duplicate Young source payload");
+    }
+    const data: unknown = JSON.parse(json);
+    if (
+      !data ||
+      typeof data !== "object" ||
+      !("id" in data) ||
+      (typeof data.id !== "string" && typeof data.id !== "number") ||
+      asString(data.id) !== row.young_id
+    ) {
+      throw new Error("Young source payload does not match its event");
+    }
+    payloads.set(key, json);
+  }
+  return payloads;
+}
+
+function asObject(value: unknown): SnapshotRow | undefined {
+  return value != null && typeof value === "object" && !Array.isArray(value)
+    ? (value as SnapshotRow)
+    : undefined;
+}
+
+function youngEventPlace(row: SnapshotRow): YoungEventPlace | undefined {
+  const place = {
+    placeInfo: asString(row.placeInfo),
+    placeSt: asString(row.placeSt),
+    placeEt: asString(row.placeEt),
+  };
+  return place.placeInfo != null || place.placeSt != null ? place : undefined;
+}
+
+function mapObservedEvent(data: SnapshotRow, json: string, isActive: boolean) {
+  const dto = asObject(data.itemPlaceDTO);
+  const places = Array.isArray(dto?.places)
+    ? dto.places.flatMap((value: unknown) => {
+        const row = asObject(value);
+        const place = row && youngEventPlace(row);
+        return place ? [place] : [];
+      })
+    : [];
+  const build = mapYoungEventRow(
+    data,
+    isActive,
+    dto && { places, rawItemPlaceDTO: dto },
+    undefined,
+    json,
+  );
+  if (build == null) throw new Error("Missing observed Young activity ID");
+  build.upstreamOrganizerIds = build.organizationSources?.organizer?.ids;
+  build.upstreamSponsorIds = build.organizationSources?.sponsor?.ids;
+  return build;
+}
+
+function addSeriesItems(
+  snapshot: Snapshot,
+  merged: Map<string, YoungEventBuild>,
+  syncedAt: string | undefined,
+) {
+  if (!snapshot.hasTable(SERIES_ITEMS)) return;
+  const observed = new Map<
+    string,
+    { observedAt: string; build: YoungEventBuild }
+  >();
+  for (const row of snapshot.queryAll(SERIES_ITEMS)) {
+    const {
+      parent_id: parentId,
+      young_id: youngId,
+      payload_json: json,
+      observed_at: observedAt,
+    } = row;
+    if (
+      typeof parentId !== "string" ||
+      typeof youngId !== "string" ||
+      typeof json !== "string" ||
+      typeof observedAt !== "string"
+    ) {
+      throw new Error("Invalid Young series observation");
+    }
+    const data = asObject(JSON.parse(json));
+    if (data?.id !== youngId || data.pid !== parentId || parentId === youngId) {
+      throw new Error(
+        "Young series observation does not match its activity IDs",
+      );
+    }
+    if (
+      merged.has(youngId) ||
+      (observed.get(youngId)?.observedAt ?? "") >= observedAt
+    )
+      continue;
+
+    const isActive =
+      observedAt === syncedAt &&
+      merged.get(parentId)?.isActive === true &&
+      asString(data.itemStatus) === "26" &&
+      asString(data.applyStatus) === "26";
+    observed.set(youngId, {
+      observedAt,
+      build: mapObservedEvent(data, json, isActive),
+    });
+  }
+  for (const [id, { build }] of observed) merged.set(id, build);
+}
+
+function addTitleHistory(
+  snapshot: Snapshot,
+  merged: Map<string, YoungEventBuild>,
+) {
+  if (!snapshot.hasTable(TITLE_HISTORY)) return;
+  for (const row of snapshot.queryAll(TITLE_HISTORY)) {
+    const { young_id: youngId, payload_json: json } = row;
+    if (typeof youngId !== "string" || typeof json !== "string") {
+      throw new Error("Invalid Young title-history observation");
+    }
+    const data = asObject(JSON.parse(json));
+    if (data?.id !== youngId) {
+      throw new Error(
+        "Young title-history observation does not match its activity ID",
+      );
+    }
+    if (!merged.has(youngId)) {
+      merged.set(youngId, mapObservedEvent(data, json, false));
+    }
+  }
 }
 
 /**
@@ -361,13 +533,8 @@ function loadPlacesByRecordStoreId(
         places: rows.map(upstreamColumns),
       });
       for (const row of rows) {
-        const place: YoungEventPlace = {
-          placeInfo: asString(row.placeInfo),
-          placeSt: asString(row.placeSt),
-          placeEt: asString(row.placeEt),
-        };
-        if (place.placeInfo == null && place.placeSt == null) continue;
-        places.push(place);
+        const place = youngEventPlace(row);
+        if (place) places.push(place);
       }
     }
     if (rawDtos.length > 0) {
@@ -390,6 +557,7 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
   if (metadata.young_events_mode == null) return null;
 
   const merged = new Map<string, YoungEventBuild>();
+  const payloads = loadEventPayloads(snapshot);
   // Ended first so active rows win on a youngId conflict.
   for (const [table, isActive] of [
     [ENDED_TABLE, false],
@@ -400,14 +568,27 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
     const organizerArraysByRecord = loadOrganizerSourceArrays(snapshot, table);
     for (const row of snapshot.queryAll(table)) {
       const storeId = asInt(row.store_id);
+      let originalJson: string | undefined;
+      if (payloads != null) {
+        const key = eventPayloadKey(row.fetch_id, asString(row.id));
+        originalJson = payloads.get(key);
+        if (originalJson == null)
+          throw new Error("Missing Young source payload");
+        payloads.delete(key);
+      }
       const build = mapYoungEventRow(
         row,
         isActive,
         storeId == null ? undefined : placesByRecord.get(storeId),
         storeId == null ? undefined : organizerArraysByRecord.get(storeId),
+        originalJson,
       );
       if (build != null) merged.set(build.youngId, build);
     }
   }
+  if (payloads?.size)
+    throw new Error("Young source payload has no matching record");
+  addSeriesItems(snapshot, merged, metadata.young_events_synced_at);
+  addTitleHistory(snapshot, merged);
   return [...merged.values()];
 }

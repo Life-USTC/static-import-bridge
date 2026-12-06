@@ -114,11 +114,16 @@ it("young-event.snapshot-authoritative", { tags: ["@Young/Service"] }, async ({
       lastSeenAt: seen,
       status: "Published",
       activityStatusCode: "26",
-      isActive: true,
+      isActive: false,
     });
     expect(
       await db.youngEvent.findUnique({ where: { youngId: builds[0].youngId } }),
-    ).toMatchObject({ sourceMissing: false, lastSeenAt: later });
+    ).toMatchObject({ sourceMissing: false, lastSeenAt: later, isActive: true });
+    // Older imports could already mark a row missing while leaving it active.
+    await db.youngEvent.update({
+      where: { youngId: builds[1].youngId },
+      data: { isActive: true },
+    });
     await importer.$transaction((tx) =>
       syncYoungEvents(tx, [], { observedAt: later, complete: true }),
     );
@@ -127,6 +132,7 @@ it("young-event.snapshot-authoritative", { tags: ["@Young/Service"] }, async ({
         where: {
           youngId: { in: builds.map((row) => row.youngId) },
           sourceMissing: true,
+          isActive: false,
         },
       }),
     ).toBe(2);
@@ -142,6 +148,7 @@ it("young-event.snapshot-authoritative", { tags: ["@Young/Service"] }, async ({
       sourceMissing: false,
       lastSeenAt: later,
       status: "Published",
+      isActive: true,
     });
   });
 });
