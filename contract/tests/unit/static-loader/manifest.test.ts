@@ -123,7 +123,7 @@ describe("static snapshot manifest", () => {
     const raw = Buffer.from("fixture");
     const manifest = fixture(raw, gzipSync(raw));
     const tx = {
-      $queryRaw: async () => [{ acquired: true }],
+      staticImportLease: { createMany: async () => ({ count: 0 }) },
       staticImportState: {
         findUnique: async () => ({
           snapshotGeneratedAt: new Date(manifest.generatedAt),

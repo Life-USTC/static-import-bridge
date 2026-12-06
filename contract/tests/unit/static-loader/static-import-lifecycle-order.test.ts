@@ -42,7 +42,7 @@ afterEach(() => vi.clearAllMocks());
 function completedSnapshotTransaction() {
   const count = vi.fn().mockResolvedValue(0);
   return {
-    $queryRaw: vi.fn().mockResolvedValue([{ acquired: true }]),
+    staticImportLease: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
     staticImportState: {
       findUnique: vi.fn().mockResolvedValue({
