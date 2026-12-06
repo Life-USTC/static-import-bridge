@@ -36,6 +36,44 @@ function fakeSnapshot({
 }
 
 describe("static young event plan", () => {
+  it("keeps student title search records outside the active list", () => {
+    const entry = (id: string, name: string) => ({
+      young_id: id,
+      payload_json: JSON.stringify({
+        id,
+        itemName: name,
+        itemStatus: 28,
+        organizer: ["source,opaque", "another"],
+        itemPlaceDTO: { places: [{ placeInfo: "3A102" }] },
+      }),
+    });
+    const events = loadYoungEvents(
+      fakeSnapshot({
+        tables: {
+          [ACTIVE_TABLE]: [{ id: "active", itemName: "Active list" }],
+          [ENDED_TABLE]: [],
+          young_student_title_history: [
+            entry("active", "Older title"),
+            entry("historic", "Archive"),
+          ],
+        },
+      }),
+    );
+    expect(events).toHaveLength(2);
+    expect(events?.[0]).toMatchObject({
+      youngId: "active",
+      name: "Active list",
+      isActive: true,
+    });
+    expect(events?.[1]).toMatchObject({
+      youngId: "historic",
+      name: "Archive",
+      isActive: false,
+      upstreamOrganizerIds: ["source,opaque", "another"],
+      places: [{ placeInfo: "3A102" }],
+    });
+  });
+
   it("imports public series sessions and keeps the current student lists authoritative", () => {
     const byId = (
       id: string,

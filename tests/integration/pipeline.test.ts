@@ -41,6 +41,9 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       INSERT INTO young_student_series_items VALUES('fixture-young','fixture-session',
         '{"id":"fixture-session","pid":"fixture-young","itemName":"Ended session","itemStatus":34,"applyStatus":28,"module":"m"}',
         '2026-01-01T00:00:00Z');
+      CREATE TABLE young_student_title_history (young_id TEXT, payload_json TEXT);
+      INSERT INTO young_student_title_history VALUES('fixture-title-history',
+        '{"id":"fixture-title-history","itemName":"Title search only","itemStatus":34,"applyStatus":28,"module":"z"}');
     `);
     // Exercise real mapped rows and change their values on each generation.
     snapshot.exec(`UPDATE metadata SET value='10000' WHERE key='jw_schedule_chunk_size';
@@ -263,6 +266,13 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     `);
     expect(series.rows).toEqual([
       { name: "Ended session", isActive: false, moduleCode: "m", parent: "fixture-young" },
+    ]);
+    const titleHistory = await pool.query(`
+      SELECT name, "isActive", "moduleCode" FROM "YoungEvent"
+      WHERE "youngId"='fixture-title-history'
+    `);
+    expect(titleHistory.rows).toEqual([
+      { name: "Title search only", isActive: false, moduleCode: "z" },
     ]);
   } finally {
     worker?.kill("SIGTERM");
