@@ -626,3 +626,75 @@ it(
     });
   },
 );
+
+it(
+  "maps all three roles to the same school identity and replaces a changed organizing unit",
+  service,
+  async ({ importer, expect }) => {
+    const youngId = "shared-school-organization";
+    const event = plan(youngId, {
+      businessDeptId: "01",
+      bussinessDeptName: "Class 01",
+      organizer: "01",
+      sponsor: "01",
+    });
+    await apply(importer, [event], at);
+    expect(
+      await importer.youngOrganization.findMany({
+        select: { sourceId: true, name: true, nameSourceYoungId: true },
+      }),
+    ).toEqual([
+      { sourceId: "01", name: "Class 01", nameSourceYoungId: youngId },
+    ]);
+    expect(await importer.youngEventOrganizationMember.count()).toBe(3);
+
+    await importer.$transaction((tx) =>
+      syncYoungSnapshot(
+        tx,
+        [
+          plan(youngId, {
+            businessDeptId: "02",
+            businessDeptName: "Class 02",
+          }),
+        ],
+        later,
+        [
+          {
+            sourceId: "01",
+            name: "Class 01 official name",
+            observedAt: new Date(at.getTime() - 1),
+            sha256: "b".repeat(64),
+          },
+        ],
+      ),
+    );
+    expect(
+      await importer.youngEventOrganizationMember.findMany({
+        orderBy: { role: "asc" },
+        select: {
+          role: true,
+          organization: { select: { sourceId: true, name: true } },
+        },
+      }),
+    ).toEqual([
+      {
+        role: "organizer",
+        organization: { sourceId: "01", name: "Class 01 official name" },
+      },
+      {
+        role: "organizing_unit",
+        organization: { sourceId: "02", name: "Class 02" },
+      },
+      {
+        role: "sponsor",
+        organization: { sourceId: "01", name: "Class 01 official name" },
+      },
+    ]);
+    expect(
+      await importer.youngEventOrganizationSource.findMany({
+        where: { role: "organizing_unit" },
+        select: { sourceId: true },
+      }),
+    ).toEqual([{ sourceId: "02" }]);
+  },
+);

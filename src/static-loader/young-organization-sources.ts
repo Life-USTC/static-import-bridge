@@ -1,8 +1,8 @@
 import type { Prisma } from "../generated/prisma-node/client";
 import { chunks } from "./database-writes";
-import type { YoungEventBuild } from "./young-plan";
+import { type YoungEventBuild, YOUNG_ORGANIZATION_ROLES } from "./young-plan";
 
-const ROLES = ["sponsor", "organizer"] as const;
+const ROLES = YOUNG_ORGANIZATION_ROLES;
 type SourceRow = Prisma.YoungEventOrganizationSourceCreateManyInput;
 
 /** Called within the existing import transaction only after the Young freshness gate. */
@@ -81,6 +81,12 @@ export async function syncYoungOrganizationSources(
         }
       }
     }
+    const stale = [...previous.values()]
+      .filter((row) => completeRoles.has(`${row.eventId}:${row.role}`))
+      .map(({ eventId, role, sourceId }) => ({ eventId, role, sourceId }));
+    for (const OR of chunks(stale, 250)) {
+      await tx.youngEventOrganizationSource.deleteMany({ where: { OR } });
+    }
     for (const data of chunks(missing, 500)) {
       await tx.youngEventOrganizationSource.createMany({
         data,
@@ -92,12 +98,6 @@ export async function syncYoungOrganizationSources(
         where: { OR },
         data: { sourceObservedAt: options.sourceObservedAt },
       });
-    }
-    const stale = [...previous.values()]
-      .filter((row) => completeRoles.has(`${row.eventId}:${row.role}`))
-      .map(({ eventId, role, sourceId }) => ({ eventId, role, sourceId }));
-    for (const OR of chunks(stale, 250)) {
-      await tx.youngEventOrganizationSource.deleteMany({ where: { OR } });
     }
   }
   return eventIds;

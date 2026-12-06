@@ -107,10 +107,19 @@ function upstreamColumns(row: SnapshotRow): Record<string, unknown> {
   );
 }
 
+export const YOUNG_ORGANIZATION_ROLES = [
+  "sponsor",
+  "organizer",
+  "organizing_unit",
+] as const;
+
 export type YoungEventBuild = {
   /** Role-local ID tokens only; missing roles have unknown source membership. */
   organizationSources?: Partial<
-    Record<"sponsor" | "organizer", { ids: string[]; complete: boolean }>
+    Record<
+      (typeof YOUNG_ORGANIZATION_ROLES)[number],
+      { ids: string[]; complete: boolean }
+    >
   >;
   categoryCode?: string;
   moduleCode?: string;
@@ -269,12 +278,22 @@ function mapYoungEventRow(
     raw[field] = values;
   }
   if (placeSnapshot) raw.itemPlaceDTO = placeSnapshot.rawItemPlaceDTO;
+  const unitId =
+    typeof raw.businessDeptId === "string"
+      ? raw.businessDeptId.trim()
+      : undefined;
+  const unitName = raw.businessDeptName ?? raw.bussinessDeptName;
 
   return {
     youngId,
     organizationSources: {
       sponsor: organizationSourceIds(raw.sponsor),
       organizer: organizationSourceIds(raw.organizer),
+      organizing_unit: unitId
+        ? { ids: [unitId], complete: true }
+        : raw.businessDeptId === ""
+          ? { ids: [], complete: true }
+          : undefined,
     },
     categoryCode: asString(row.itemCategory),
     moduleCode: asString(row.module),
@@ -293,7 +312,7 @@ function mapYoungEventRow(
     externalSponsor: externalSponsor(row.ewSponsor),
     name: asString(row.itemName) ?? youngId,
     category: asString(row.itemCategory_dictText),
-    department: asString(row.businessDeptName),
+    department: typeof unitName === "string" ? unitName : undefined,
     organizer:
       asString(row.organizer_dictText) ?? asString(row.sponsor_dictText),
     status: asString(row.itemStatus_dictText),
@@ -347,7 +366,9 @@ function eventPayloadKey(fetchId: unknown, youngId: unknown): string {
   return `${fetchId}:${youngId}`;
 }
 
-function loadEventPayloads(snapshot: Snapshot): Map<string, string> | undefined {
+function loadEventPayloads(
+  snapshot: Snapshot,
+): Map<string, string> | undefined {
   if (!snapshot.hasTable(EVENT_PAYLOADS)) return undefined;
   const payloads = new Map<string, string>();
   for (const row of snapshot.queryAll(EVENT_PAYLOADS)) {
@@ -551,7 +572,8 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
       if (payloads != null) {
         const key = eventPayloadKey(row.fetch_id, asString(row.id));
         originalJson = payloads.get(key);
-        if (originalJson == null) throw new Error("Missing Young source payload");
+        if (originalJson == null)
+          throw new Error("Missing Young source payload");
         payloads.delete(key);
       }
       const build = mapYoungEventRow(
@@ -564,7 +586,8 @@ export function loadYoungEvents(snapshot: Snapshot): YoungEventBuild[] | null {
       if (build != null) merged.set(build.youngId, build);
     }
   }
-  if (payloads?.size) throw new Error("Young source payload has no matching record");
+  if (payloads?.size)
+    throw new Error("Young source payload has no matching record");
   addSeriesItems(snapshot, merged, metadata.young_events_synced_at);
   addTitleHistory(snapshot, merged);
   return [...merged.values()];

@@ -1,10 +1,12 @@
 import type { Prisma } from "../generated/prisma-node/client";
 import { chunks } from "./database-writes";
 import type { Snapshot } from "./snapshot";
-import type { YoungEventBuild } from "./young-plan";
+import {
+  type YoungEventBuild,
+  YOUNG_ORGANIZATION_ROLES as ROLES,
+} from "./young-plan";
 
 const NAME_SOURCE = "young_referenced_organization_names";
-const ROLES = ["organizer", "sponsor"] as const;
 
 type NameObservation = {
   sourceId: string;
@@ -63,8 +65,33 @@ export async function syncYoungOrganizations(
   builds: YoungEventBuild[],
   names: NameObservation[],
   eventIds: ReadonlyMap<string, number>,
+  observedAt: Date,
 ): Promise<void> {
   const namesById = new Map(names.map((row) => [row.sourceId, row]));
+  for (const batch of chunks(builds, 500)) {
+    const OR: Prisma.YoungEventOrganizationMemberWhereInput[] = [];
+    for (const build of batch) {
+      for (const role of ROLES) {
+        const source = build.organizationSources?.[role];
+        if (!source?.complete) continue;
+        const eventId = eventIds.get(build.youngId);
+        if (eventId === undefined)
+          throw new Error(
+            "Missing imported Young event for organization membership",
+          );
+        OR.push({
+          eventId,
+          role,
+          ...(source.ids.length
+            ? { organizationSourceId: { notIn: source.ids } }
+            : {}),
+        });
+      }
+    }
+    if (OR.length)
+      await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
+  }
+
   if (builds.length > 0) {
     // Include observations left by an older worker during schema rollout.
     // Composite-key pagination bounds memory even when history grows.
@@ -107,47 +134,26 @@ export async function syncYoungOrganizations(
     }
   }
 
-  for (const batch of chunks(builds, 500)) {
-    const OR: Prisma.YoungEventOrganizationMemberWhereInput[] = [];
-    for (const build of batch) {
-      for (const role of ROLES) {
-        const source = build.organizationSources?.[role];
-        if (!source?.complete) continue;
-        const eventId = eventIds.get(build.youngId);
-        if (eventId === undefined)
-          throw new Error(
-            "Missing imported Young event for organization membership",
-          );
-        OR.push({
-          eventId,
-          role,
-          ...(source.ids.length
-            ? { organizationSourceId: { notIn: source.ids } }
-            : {}),
-        });
-      }
-    }
-    if (OR.length)
-      await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
-  }
-
   for (const batch of chunks(names, 500)) {
     const rows = await tx.youngOrganization.findMany({
       where: { sourceId: { in: batch.map((row) => row.sourceId) } },
-      select: { sourceId: true, nameObservedAt: true },
+      select: { sourceId: true, nameObservedAt: true, nameSourceSha256: true },
     });
-    const previous = new Map(
-      rows.map((row) => [row.sourceId, row.nameObservedAt]),
-    );
+    const previous = new Map(rows.map((row) => [row.sourceId, row]));
     for (const row of batch) {
-      if (!previous.has(row.sourceId)) continue;
-      const observedAt = previous.get(row.sourceId);
-      if (observedAt && observedAt >= row.observedAt) continue;
+      const old = previous.get(row.sourceId);
+      if (
+        !old ||
+        (old.nameSourceSha256 &&
+          old.nameObservedAt &&
+          old.nameObservedAt >= row.observedAt)
+      )
+        continue;
       await tx.youngOrganization.updateMany({
         where: {
           sourceId: row.sourceId,
           OR: [
-            { nameObservedAt: null },
+            { nameSourceSha256: null },
             { nameObservedAt: { lt: row.observedAt } },
           ],
         },
@@ -155,6 +161,54 @@ export async function syncYoungOrganizations(
           name: row.name,
           nameObservedAt: row.observedAt,
           nameSourceSha256: row.sha256,
+          nameSourceYoungId: null,
+        },
+      });
+    }
+  }
+
+  // A name attached to the exact organizing-unit ID is independent evidence.
+  // Conflicting names in the same snapshot cannot replace an earlier observation.
+  const unitNames = new Map<string, { name: string; youngId: string } | null>();
+  for (const build of builds) {
+    const sourceId = build.organizationSources?.organizing_unit?.ids[0];
+    const name = build.department?.trim();
+    if (!sourceId || !name) continue;
+    const current = unitNames.get(sourceId);
+    if (current === null) continue;
+    if (current && current.name !== name) {
+      unitNames.set(sourceId, null);
+    } else if (!current || build.youngId < current.youngId) {
+      unitNames.set(sourceId, { name, youngId: build.youngId });
+    }
+  }
+
+  for (const batch of chunks([...unitNames.keys()], 500)) {
+    const rows = await tx.youngOrganization.findMany({
+      where: { sourceId: { in: batch }, nameSourceSha256: null },
+      select: { sourceId: true, name: true, nameObservedAt: true },
+    });
+    for (const row of rows) {
+      const evidence = unitNames.get(row.sourceId);
+      if (
+        !evidence ||
+        row.name === evidence.name ||
+        (row.nameObservedAt && row.nameObservedAt >= observedAt)
+      )
+        continue;
+      await tx.youngOrganization.updateMany({
+        where: {
+          sourceId: row.sourceId,
+          nameSourceSha256: null,
+          OR: [
+            { nameObservedAt: null },
+            { nameObservedAt: { lt: observedAt } },
+          ],
+        },
+        data: {
+          name: evidence.name,
+          nameObservedAt: observedAt,
+          nameSourceYoungId: evidence.youngId,
         },
       });
     }
