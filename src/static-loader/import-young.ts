@@ -30,7 +30,7 @@ export async function syncYoungSnapshot(
     sourceObservedAt: syncedAt,
     complete: true,
   });
-  await syncYoungOrganizations(tx, builds, names, eventIds);
+  await syncYoungOrganizations(tx, builds, names, eventIds, syncedAt);
   return syncedAt;
 }
 
