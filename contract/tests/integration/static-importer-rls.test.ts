@@ -91,6 +91,7 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "SET ROLE life_ustc_runtime",
           "SET ROLE postgres",
           "SELECT public.maintain_audit_log_retention(now()::timestamp, 1)",
+          "SELECT public.purge_expired_young_event_observations()",
           'TRUNCATE "Section" CASCADE',
         ])
           await expect(importer.$executeRawUnsafe(sql), sql).rejects.toThrow(
@@ -196,6 +197,8 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "OfficialCatalogRecord:SELECT",
           "OfficialCatalogRecord:INSERT",
           "OfficialCatalogRecord:DELETE",
+          "YoungEventObservation:SELECT",
+          "YoungEventObservation:INSERT",
           "YoungEventOrganizationMember:SELECT",
           "YoungEventOrganizationMember:INSERT",
           "YoungEventOrganizationMember:DELETE",
@@ -247,6 +250,7 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           "Section",
           "Teacher",
           "YoungEvent",
+          "YoungEventObservation",
           "YoungOrganization",
           "YoungOrganizer",
           "StaticImportState",
@@ -265,6 +269,50 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
         await expect(
           importer.$queryRaw`SELECT nextval('"VerifiedEmail_id_seq"')`,
         ).rejects.toThrow(/permission denied/);
+        await expect(
+          importer.$executeRaw`UPDATE "YoungEventObservation" SET "eventId" = 0`,
+        ).rejects.toThrow(/permission denied/);
+      },
+    );
+
+    it(
+      "keeps observation payloads outside the runtime roles and purges through maintenance",
+      permissions,
+      async ({
+        importer,
+        isolatedDatabase: { owner, app, auth, maintenance },
+        expect,
+      }) => {
+        const event = await owner.youngEvent.create({
+          data: {
+            youngId: "archive-acl",
+            name: "Archive fixture",
+            isActive: false,
+            rawJson: { id: "archive-acl" },
+          },
+        });
+        await importer.$executeRaw`
+          INSERT INTO "YoungEventObservation" ("eventId", "source", "sourceEndpoint", "observedAt", "payload")
+          VALUES (${event.id}, 'ended', 'https://young.ustc.edu.cn/ended', now() - interval '31 days', '{"id":"archive-acl"}'),
+                 (${event.id}, 'active', 'https://young.ustc.edu.cn/active', now() - interval '29 days', '{"id":"archive-acl"}')
+        `;
+        for (const runtime of [app, auth, maintenance]) {
+          await expect(
+            runtime.$queryRaw`SELECT payload FROM "YoungEventObservation"`,
+          ).rejects.toThrow(/permission denied/);
+        }
+        const [result] = await maintenance.$queryRaw<{ removed: bigint }[]>`
+          SELECT public.purge_expired_young_event_observations() AS removed
+        `;
+        expect(result.removed).toBe(1n);
+        expect(
+          await owner.youngEventObservation.findMany({
+            select: { source: true },
+          }),
+        ).toEqual([{ source: "active" }]);
+        expect(
+          await owner.youngEvent.findUnique({ where: { id: event.id } }),
+        ).toEqual(event);
       },
     );
 

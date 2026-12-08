@@ -7,9 +7,15 @@ import {
 import type { Prisma } from "../generated/prisma-node/client";
 import { bulkUpsert, chunks, type ColumnValue } from "./database-writes";
 import type { ImportRecordCounts } from "./import-types";
+import {
+  syncYoungObservations,
+  type YoungObservation,
+} from "./young-observations";
 import { syncYoungOrganizationSources } from "./young-organization-sources";
 import { syncYoungOrganizations } from "./young-organizations";
 import type { YoungEventBuild } from "./young-plan";
+
+export const YOUNG_OBSERVATION_TRANSFORM_REVISION = 11;
 
 /** Skip reused or older Young data even when another dataset advances the snapshot. */
 export async function syncYoungSnapshot(
@@ -17,20 +23,30 @@ export async function syncYoungSnapshot(
   builds: YoungEventBuild[],
   syncedAt: Date | undefined,
   names: Parameters<typeof syncYoungOrganizations>[2] = [],
+  observations: YoungObservation[] = [],
 ): Promise<Date | undefined> {
   if (!syncedAt) return undefined;
   const current = await tx.staticImportState.findUnique({
     where: { id: "global" },
-    select: { youngSyncedAt: true },
+    select: { youngSyncedAt: true, transformRevision: true },
   });
-  if (current?.youngSyncedAt && syncedAt <= current.youngSyncedAt)
+  if (current?.youngSyncedAt && syncedAt <= current.youngSyncedAt) {
+    // Populate the new archive once when the current Young generation is reused.
+    if (
+      syncedAt.getTime() === current.youngSyncedAt.getTime() &&
+      current.transformRevision < YOUNG_OBSERVATION_TRANSFORM_REVISION
+    ) {
+      await syncYoungObservations(tx, observations);
+    }
     return undefined;
+  }
   await syncYoungEvents(tx, builds, { observedAt: syncedAt, complete: true });
   const eventIds = await syncYoungOrganizationSources(tx, builds, {
     sourceObservedAt: syncedAt,
     complete: true,
   });
   await syncYoungOrganizations(tx, builds, names, eventIds, syncedAt);
+  await syncYoungObservations(tx, observations);
   return syncedAt;
 }
 

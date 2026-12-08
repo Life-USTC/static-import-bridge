@@ -22,7 +22,7 @@ The worker is limited to 2500 MiB of memory with no swap, matching the full-snap
 | Server schema or grant changes | Server | Verify application-facing database behavior and the actual cache endpoint using PostgreSQL fixtures |
 | Host packaging | Bridge | Extract Compose and units from the tested image and resolve both services against the candidate image |
 
-Bridge runs its database contract suite against its pinned Server checkout on PRs and against Server main on a daily schedule. Server CI has no importer dependency. For a schema addition, deploy a backward-compatible migration before advancing
+Bridge runs its database contract suite against its pinned Server schema, migrations and grants on PRs and against Server main on a daily schedule. The suite uses the fixture checkout pinned by `SERVER_TEST_HARNESS_REF`. Server CI has no importer dependency. For a schema addition, deploy a backward-compatible migration before advancing
 `server-contract.env` and releasing the importer. A breaking change needs a compatibility window that
 allows the previous importer to run during deployment and rollback. For a new
 snapshot format, deploy a reader compatible with both generations before

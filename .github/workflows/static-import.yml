@@ -43,7 +43,6 @@ jobs:
           sparse-checkout: |
             prisma
             src
-            tests/integration/fixtures
           persist-credentials: false
       - name: Build static import image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -74,7 +73,7 @@ jobs:
         run: |
           docker run --rm --network none \
             -v "$PWD/tests:/app/tests:ro,Z" \
-            life-ustc-static-import:ci bun test tests/*.test.ts
+            life-ustc-static-import:ci bun test ./tests/*.test.ts
       - name: Verify worker-to-PostgreSQL import loop
         shell: bash
         run: |
@@ -84,7 +83,12 @@ jobs:
             -v "$PWD/.server-contract/prisma.config.ts:/app/prisma.config.ts:ro,Z" \
             life-ustc-static-import:ci bunx prisma migrate deploy
           psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
-            --set=ON_ERROR_STOP=1 --file=.server-contract/tests/integration/fixtures/rls-runtime-bootstrap.sql
+            --set=ON_ERROR_STOP=1 --set=database_name=life_ustc_test \
+            --set=app_password=runtime-test-password --set=auth_password=auth-runtime-test-password \
+            --set=maintenance_password=maintenance-runtime-test-password \
+            --file=.server-contract/prisma/roles/production-runtime-bootstrap.sql
+          psql "$OWNER_DATABASE_URL" -X --set=ON_ERROR_STOP=1 \
+            --command="ALTER ROLE life_ustc_importer LOGIN PASSWORD 'importer-test-password'"
 
           docker run --rm --memory=2500m --memory-swap=2500m --network host \
             -v "$PWD/tests:/app/tests:ro,Z" \
