@@ -19,6 +19,9 @@ test("worker imports a published snapshot and consumes its durable delivery", as
   try {
     const snapshotPath = join(root, "snapshot.sqlite");
     const snapshot = new Database(snapshotPath, { create: true });
+    const sourceTime = new Date(Date.now() - 60 * 60 * 1000);
+    const expiredTime = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    const endpoint = "https://young.ustc.edu.cn/login/wisdom-group-learning-bg";
     snapshot.exec(
       await readFile(
         new URL("../fixtures/static-loader-snapshot.sql", import.meta.url),
@@ -27,23 +30,34 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     );
     snapshot.exec(`
       INSERT INTO metadata VALUES('young_events_mode','full');
-      INSERT INTO metadata VALUES('young_events_synced_at','2026-01-01T00:00:00Z');
+      INSERT INTO metadata VALUES('young_events_synced_at','${sourceTime.toISOString()}');
+      ALTER TABLE upstream_fetches ADD COLUMN url TEXT;
+      ALTER TABLE upstream_fetches ADD COLUMN fetched_at TEXT;
+      INSERT INTO upstream_fetches (id, source, ok, url, fetched_at) VALUES
+        (5,'young_mobile_item_enrolment_list',1,'${endpoint}/mobile/item/enrolmentList?pageNo=1','${sourceTime.toISOString()}'),
+        (6,'young_mobile_item_end_list',1,'${endpoint}/mobile/item/endList?pageNo=1','${sourceTime.toISOString()}'),
+        (7,'young_student_series_items',1,'${endpoint}/item/scItem/selectSignChirdItem?pid=fixture-young','${sourceTime.toISOString()}'),
+        (8,'young_student_title_history',1,'${endpoint}/mobile/item/endList?itemName=%25','${sourceTime.toISOString()}'),
+        (9,'young_student_series_items',1,'${endpoint}/item/scItem/selectSignChirdItem?pid=fixture-young','${expiredTime.toISOString()}');
       CREATE TABLE young_mobile_item_enrolment_list_result_records
         (store_id INTEGER, fetch_id INTEGER, id TEXT, itemLimitNum TEXT);
       CREATE TABLE young_mobile_item_end_list_result_records
         (store_id INTEGER, fetch_id INTEGER, id TEXT);
       CREATE TABLE young_event_payloads (fetch_id INTEGER, young_id TEXT, payload_json TEXT);
       INSERT INTO young_mobile_item_enrolment_list_result_records VALUES(1,5,'fixture-young','8');
+      INSERT INTO young_mobile_item_end_list_result_records VALUES(2,6,'fixture-young');
       INSERT INTO young_event_payloads VALUES(5,'fixture-young',
-        '{"id":"fixture-young","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}');
+        '{"id":"fixture-young","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}'),
+        (6,'fixture-young','{"id":"fixture-young","itemName":"From ended list"}');
       CREATE TABLE young_student_series_items
-        (parent_id TEXT, young_id TEXT, payload_json TEXT, observed_at TEXT);
+        (parent_id TEXT, young_id TEXT, payload_json TEXT, observed_at TEXT, fetch_id INTEGER);
       INSERT INTO young_student_series_items VALUES('fixture-young','fixture-session',
         '{"id":"fixture-session","pid":"fixture-young","itemName":"Ended session","itemStatus":34,"applyStatus":28,"module":"m"}',
-        '2026-01-01T00:00:00Z');
-      CREATE TABLE young_student_title_history (young_id TEXT, payload_json TEXT);
+        '${sourceTime.toISOString()}',7),
+        ('fixture-young','fixture-expired','{"id":"fixture-expired","pid":"fixture-young"}','${expiredTime.toISOString()}',9);
+      CREATE TABLE young_student_title_history (young_id TEXT, payload_json TEXT, fetch_id INTEGER);
       INSERT INTO young_student_title_history VALUES('fixture-title-history',
-        '{"id":"fixture-title-history","itemName":"Title search only","itemStatus":34,"applyStatus":28,"module":"z"}');
+        '{"id":"fixture-title-history","itemName":"Title search only","itemStatus":34,"applyStatus":28,"module":"z"}',8);
     `);
     // Exercise real mapped rows and change their values on each generation.
     snapshot.exec(`UPDATE metadata SET value='10000' WHERE key='jw_schedule_chunk_size';
@@ -56,7 +70,9 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     const digest = (data: Buffer) =>
       createHash("sha256").update(data).digest("hex");
     async function generation(day: number) {
-      const generatedAt = `2026-01-0${day}T00:00:00.000Z`;
+      const generatedAt = new Date(
+        sourceTime.getTime() + day * 1000,
+      ).toISOString();
       const db = new Database(snapshotPath);
       db.query("UPDATE metadata SET value=? WHERE key='generated_at'").run(
         generatedAt,
@@ -265,7 +281,12 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       FROM "YoungEvent" WHERE "youngId"='fixture-session'
     `);
     expect(series.rows).toEqual([
-      { name: "Ended session", isActive: false, moduleCode: "m", parent: "fixture-young" },
+      {
+        name: "Ended session",
+        isActive: false,
+        moduleCode: "m",
+        parent: "fixture-young",
+      },
     ]);
     const titleHistory = await pool.query(`
       SELECT name, "isActive", "moduleCode" FROM "YoungEvent"
@@ -273,6 +294,89 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     `);
     expect(titleHistory.rows).toEqual([
       { name: "Title search only", isActive: false, moduleCode: "z" },
+    ]);
+    const readObservations = () =>
+      pool.query(`
+      SELECT observation.source, event."youngId", observation."sourceEndpoint",
+             observation."observedAt", observation.payload->>'bigIdentifier' AS "bigIdentifier"
+      FROM "YoungEventObservation" observation JOIN "YoungEvent" event ON event.id=observation."eventId"
+      ORDER BY observation.source
+    `);
+    const observations = [
+      {
+        source: "active",
+        youngId: "fixture-young",
+        sourceEndpoint: `${endpoint}/mobile/item/enrolmentList`,
+        observedAt: sourceTime,
+        bigIdentifier: "1296303965593841666",
+      },
+      {
+        source: "ended",
+        youngId: "fixture-young",
+        sourceEndpoint: `${endpoint}/mobile/item/endList`,
+        observedAt: sourceTime,
+        bigIdentifier: null,
+      },
+      {
+        source: "series",
+        youngId: "fixture-session",
+        sourceEndpoint: `${endpoint}/item/scItem/selectSignChirdItem`,
+        observedAt: sourceTime,
+        bigIdentifier: null,
+      },
+      {
+        source: "title-search",
+        youngId: "fixture-title-history",
+        sourceEndpoint: `${endpoint}/mobile/item/endList`,
+        observedAt: sourceTime,
+        bigIdentifier: null,
+      },
+    ];
+    expect((await readObservations()).rows).toEqual(observations);
+
+    // Replay the last publication with revision 10 state and a newer source row.
+    const newer = new Date(sourceTime.getTime() + 1000);
+    await pool.query(
+      "DELETE FROM \"YoungEventObservation\" WHERE source <> 'active'",
+    );
+    await pool.query(
+      'UPDATE "YoungEventObservation" SET "observedAt"=$1 WHERE source = \'active\'',
+      [newer],
+    );
+    await pool.query(
+      'UPDATE "StaticImportState" SET "transformRevision"=10 WHERE id=\'global\'',
+    );
+    const replayId = "pipeline-observation-backfill";
+    enqueue(replayId);
+    expect((await completed(replayId)).outcome).toBe("committed");
+    expect((await readObservations()).rows).toEqual([
+      { ...observations[0], observedAt: newer },
+      ...observations.slice(1),
+    ]);
+
+    const revised = new Date(sourceTime.getTime() + 2000);
+    const next = new Database(snapshotPath);
+    next
+      .query("UPDATE metadata SET value=? WHERE key='young_events_synced_at'")
+      .run(revised.toISOString());
+    next
+      .query("UPDATE upstream_fetches SET fetched_at=? WHERE id=5")
+      .run(revised.toISOString());
+    next.run(`UPDATE young_event_payloads
+      SET payload_json=json_set(payload_json,'$.bigIdentifier',1296303965593841668)
+      WHERE young_id='fixture-young' AND fetch_id=5`);
+    next.close();
+    ({ compressed, manifest } = await generation(5));
+    const revisionId = "pipeline-observation-upstream-revision";
+    enqueue(revisionId);
+    expect((await completed(revisionId)).outcome).toBe("committed");
+    expect((await readObservations()).rows).toEqual([
+      {
+        ...observations[0],
+        observedAt: revised,
+        bigIdentifier: "1296303965593841668",
+      },
+      ...observations.slice(1),
     ]);
   } finally {
     worker?.kill("SIGTERM");
