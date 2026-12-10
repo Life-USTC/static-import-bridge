@@ -326,9 +326,6 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
           targetId: "1",
           metadata: { source: "static-loader", snapshotSha256: "a".repeat(64) },
         };
-        expect(
-          await owner.prometheusCounter.count({ where: { kind: "audit" } }),
-        ).toBe(0);
         await importer.auditLog.createMany({
           data: [allowed, { ...allowed, action: "section_reactivate" }],
         });
@@ -389,52 +386,30 @@ describe.skipIf(process.env.RLS_TEST_ENABLED !== "true")(
         });
         const rows = await owner.auditLog.findMany({
           orderBy: { action: "asc" },
-          select: { action: true, userId: true, subjectUserId: true },
+          select: {
+            action: true,
+            channel: true,
+            outcome: true,
+            userId: true,
+            subjectUserId: true,
+          },
         });
         expect(
           rows.sort((left, right) => left.action.localeCompare(right.action)),
-        ).toEqual([
-          { action: "account_sign_in", userId: null, subjectUserId: null },
-          { action: "homework_create", userId: null, subjectUserId: null },
-          { action: "section_reactivate", userId: null, subjectUserId: null },
-          { action: "section_retire", userId: null, subjectUserId: null },
-        ]);
-        const counters = await owner.prometheusCounter.findMany({
-          where: { kind: "audit" },
-        });
-        expect(
-          counters
-            .map((row) => ({
-              ...JSON.parse(row.labels),
-              value: row.value.toNumber(),
-            }))
-            .sort((left, right) => left.action.localeCompare(right.action)),
-        ).toEqual([
-          {
-            action: "account_sign_in",
+        ).toEqual(
+          [
+            "account_sign_in",
+            "homework_create",
+            "section_reactivate",
+            "section_retire",
+          ].map((action) => ({
+            action,
             channel: "web",
             outcome: "success",
-            value: 1,
-          },
-          {
-            action: "homework_create",
-            channel: "web",
-            outcome: "success",
-            value: 1,
-          },
-          {
-            action: "section_reactivate",
-            channel: "web",
-            outcome: "success",
-            value: 1,
-          },
-          {
-            action: "section_retire",
-            channel: "web",
-            outcome: "success",
-            value: 1,
-          },
-        ]);
+            userId: null,
+            subjectUserId: null,
+          })),
+        );
       },
     );
   },

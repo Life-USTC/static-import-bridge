@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '40 2 * * *'
   workflow_dispatch:
+    inputs:
+      server_main:
+        description: Test against Server main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Life-USTC/server
-          ref: ${{ github.event_name == 'schedule' && 'main' || steps.pin.outputs.SERVER_CONTRACT_REF }}
+          ref: ${{ (github.event_name == 'schedule' || inputs.server_main) && 'main' || steps.pin.outputs.SERVER_CONTRACT_REF }}
           path: current-contract
           sparse-checkout: prisma
           persist-credentials: false
