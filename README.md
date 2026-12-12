@@ -8,6 +8,8 @@ The webhook and worker run as separate Bun processes with separate credentials. 
 
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
+The [worker integration test](tests/integration/pipeline.test.ts) compares [sanitized school records](tests/fixtures/static-loader-source.json) with both the SQLite projection and the committed PostgreSQL rows. It checks section, teacher, room, exam and Young organization links, including a zero-duration schedule and an organization in more than one role. The same assertions run after replay and later generations. Keep these fixtures synthetic and independent of the production mappers.
+
 The importer runs Bun in its low-memory mode, releases cached row graphs between phases, and retains large official-profile JSON documents in compressed form until they are read for merging, hashing or writing. This preserves the original JSON text and import digests while reducing the memory needed for full snapshots.
 
 The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.

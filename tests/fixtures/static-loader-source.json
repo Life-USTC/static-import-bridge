@@ -1,0 +1,52 @@
+{
+  "lesson": {
+    "id": 101,
+    "code": "FIXTURE.01",
+    "semesterId": 401,
+    "semesterCode": "202501",
+    "course": { "id": 201, "code": "FIXTURE", "cn": "Fixture course" }
+  },
+  "assignment": { "teacherId": 301, "name": "Fixture teacher", "period": 1.5 },
+  "schedules": [
+    {
+      "lessonId": 101,
+      "scheduleGroupId": 701,
+      "teacherId": 301,
+      "date": "2025-09-01",
+      "startTime": 750,
+      "endTime": 925,
+      "periods": 2,
+      "room": "R101"
+    },
+    {
+      "lessonId": 101,
+      "scheduleGroupId": 701,
+      "teacherId": 301,
+      "date": "2025-09-08",
+      "startTime": 945,
+      "endTime": 945,
+      "periods": 0,
+      "room": null
+    }
+  ],
+  "exam": {
+    "id": 801,
+    "lesson": { "id": 101 },
+    "examDate": "2025-12-01",
+    "startTime": 900,
+    "endTime": 1100,
+    "examRooms": [{ "room": "Fixture exam room", "count": 20 }]
+  },
+  "session": {
+    "id": "fixture-session",
+    "pid": "fixture-young",
+    "itemName": "Ended session",
+    "itemStatus": 34,
+    "applyStatus": 28,
+    "module": "m",
+    "sponsor": "club,college",
+    "organizer": ["club", "club"],
+    "businessDeptId": "college",
+    "businessDeptName": "Fixture college"
+  }
+}
