@@ -78,6 +78,11 @@ export function buildAcademicPlan(
     loadScheduleLookups(snapshot);
 
   const { teachers, catalogTeacherJwIdBySectionName } = loadTeachers(snapshot);
+  // Teacher identity has consumed the contact details and occurrence maps.
+  snapshot.clearCachedRows([
+    "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_contactInfo",
+  ]);
+  Bun.gc(true);
 
   const sections = loadSections(
     snapshot,

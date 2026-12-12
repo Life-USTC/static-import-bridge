@@ -3,46 +3,34 @@ import { bulkUpdate, type ColumnValue, chunks } from "./database-writes";
 import { type ScheduleBuild, scheduleKey } from "./mappers";
 import { requiredId } from "./required-id";
 
-const SCHEDULE_COLUMNS = [
-  "periods",
-  "date",
-  "weekday",
-  "startTime",
-  "endTime",
-  "experiment",
-  "customPlace",
-  "lessonType",
-  "weekIndex",
-  "exerciseClass",
-  "startUnit",
-  "endUnit",
-  "roomId",
-  "sectionId",
-  "scheduleGroupId",
-] as const;
+type ScheduleValues = Omit<Prisma.ScheduleCreateManyInput, "id">;
+const SCHEDULE_FIELDS = {
+  periods: "float8",
+  date: "date",
+  weekday: "int",
+  startTime: "int",
+  endTime: "int",
+  experiment: "text",
+  customPlace: "text",
+  lessonType: "text",
+  weekIndex: "int",
+  exerciseClass: "boolean",
+  startUnit: "int",
+  endUnit: "int",
+  roomId: "int",
+  sectionId: "int",
+  scheduleGroupId: "int",
+} satisfies Record<keyof ScheduleValues, string>;
 
-const SCHEDULE_COLUMN_TYPES = [
-  "float8",
-  "date",
-  "int",
-  "int",
-  "int",
-  "text",
-  "text",
-  "text",
-  "int",
-  "boolean",
-  "int",
-  "int",
-  "int",
-  "int",
-  "int",
-];
+const SCHEDULE_COLUMNS = Object.keys(
+  SCHEDULE_FIELDS,
+) as (keyof ScheduleValues)[];
+const SCHEDULE_COLUMN_TYPES = Object.values(SCHEDULE_FIELDS);
+const insertColumns = SCHEDULE_COLUMNS.map((name) => `"${name}"`).join(", ");
+const insertTypes = SCHEDULE_COLUMNS.map(
+  (name) => `"${name}" ${SCHEDULE_FIELDS[name]}`,
+).join(", ");
 
-type ScheduleValues = Pick<
-  Prisma.ScheduleUncheckedCreateInput,
-  (typeof SCHEDULE_COLUMNS)[number]
->;
 type ResolvedSchedule = ScheduleValues & {
   key: string;
   teacherParticipations: ScheduleBuild["teacherParticipations"];
@@ -146,16 +134,12 @@ export async function writeSchedules(
   await bulkUpdate(
     tx,
     "Schedule",
-    [...SCHEDULE_COLUMNS],
+    SCHEDULE_COLUMNS,
     SCHEDULE_COLUMN_TYPES,
     updates,
   );
   // Assign IDs once inside PostgreSQL so teacher links can be inserted without
   // fetching and reconstructing keys for every newly created schedule.
-  const names = SCHEDULE_COLUMNS.map((column) => `"${column}"`).join(", ");
-  const types = SCHEDULE_COLUMNS.map(
-    (column, i) => `"${column}" ${SCHEDULE_COLUMN_TYPES[i]}`,
-  ).join(", ");
   for (const batch of chunks(inserts, 1000)) {
     const payload = batch.map((schedule) => ({
       ...scheduleCreateData(schedule),
@@ -172,9 +156,9 @@ export async function writeSchedules(
     await tx.$executeRawUnsafe(
       `WITH input AS MATERIALIZED (
          SELECT nextval(pg_get_serial_sequence('"Schedule"', 'id'))::int AS id, r.*
-         FROM jsonb_to_recordset($1::jsonb) r(${types}, teachers jsonb)
+         FROM jsonb_to_recordset($1::jsonb) r(${insertTypes}, teachers jsonb)
        ), inserted AS (
-         INSERT INTO "Schedule" (id, ${names}) SELECT id, ${names} FROM input RETURNING id
+         INSERT INTO "Schedule" (id, ${insertColumns}) SELECT id, ${insertColumns} FROM input RETURNING id
        )
        INSERT INTO "_ScheduleTeachers" ("A", "B", periods, "exerciseClass")
        SELECT inserted.id, t.id, t.periods, t."exerciseClass"

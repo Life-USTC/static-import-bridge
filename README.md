@@ -4,13 +4,17 @@ Imports the SQLite snapshots published by [Life-USTC/static](https://github.com/
 
 On `jp-2`, the webhook verifies signed publication notifications and queues them. The worker fetches and verifies the manifest and snapshot, writes through the restricted importer role, and reconciles the current manifest periodically.
 
-The webhook and worker run as separate Bun processes with separate credentials. They share the existing SQLite queue. Run one worker per queue. It calls the TypeScript importer directly, records a successful delivery after cache acknowledgement, and recovers interrupted deliveries on restart. Stopping the worker closes its database connection so PostgreSQL rolls back unfinished transactions. Go builds only the standalone host image updater.
+The webhook and worker run as separate Bun processes with separate credentials. They share the existing SQLite queue. Run one worker per queue. After a delivery the worker checks for the next item after 500 ms. An empty queue returns it to five-second polling. Failed attempts remain subject to the queue's retry delay.
+
+The worker calls the TypeScript importer directly, records a successful delivery after cache acknowledgement, and recovers interrupted deliveries on restart. Stopping the worker closes its database connection so PostgreSQL rolls back unfinished transactions. Go builds only the standalone host image updater.
 
 Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
 
 The [worker integration test](tests/integration/pipeline.test.ts) compares [sanitized school records](tests/fixtures/static-loader-source.json) with both the SQLite projection and the committed PostgreSQL rows. It checks section, teacher, room, exam and Young organization links, including a zero-duration schedule and an organization in more than one role. The same assertions run after replay and later generations. Keep these fixtures synthetic and independent of the production mappers.
 
-The importer runs Bun in its low-memory mode, releases cached row graphs between phases, and retains large official-profile JSON documents in compressed form until they are read for merging, hashing or writing. This preserves the original JSON text and import digests while reducing the memory needed for full snapshots.
+The importer runs Bun in low-memory mode. It keeps official profiles compressed until they are needed, preserving the original JSON text and import digests. It releases them before writing teacher relationships. The teacher scan reads five identity fields from each schedule row. New section links and teacher assignments are inserted in batches of up to 128 rows.
+
+Before downloading a new generation, the worker reserves its declared size in a 2 GiB cache budget. It removes interrupted downloads and evicts older snapshots as needed. The active snapshot and its compressed retry copy take precedence over the budget. Standalone CLI imports leave other cached generations in place.
 
 The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
 

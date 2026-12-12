@@ -25,7 +25,7 @@ export const staticSnapshotManifestSchema = z.strictObject({
 export type StaticSnapshotManifest = z.output<
   typeof staticSnapshotManifestSchema
 >;
-export type SnapshotFetch = typeof fetch;
+export type SnapshotFetch = (url: string | URL) => Promise<Response>;
 
 function httpUrl(value: string | URL) {
   const url = new URL(value);

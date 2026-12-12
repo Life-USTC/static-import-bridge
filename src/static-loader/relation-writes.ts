@@ -7,6 +7,9 @@ import type {
 } from "./mappers";
 import { requiredId } from "./required-id";
 
+// Limit the temporary Prisma payload for new teacher links on a cold import.
+const teacherInsertBatchSize = 128;
+
 export async function writeSectionTeachers(
   tx: Prisma.TransactionClient,
   sectionMap: Map<number, number>,
@@ -67,7 +70,7 @@ export async function writeSectionTeachers(
       data: { retiredAt: now },
     });
   }
-  for (const data of chunks([...desired.values()], 1000)) {
+  for (const data of chunks([...desired.values()], teacherInsertBatchSize)) {
     await tx.sectionTeacher.createMany({ data, skipDuplicates: true });
   }
 }
@@ -173,7 +176,7 @@ export async function writeTeacherAssignments(
   for (const ids of chunks(removed, 1000)) {
     await tx.teacherAssignment.deleteMany({ where: { id: { in: ids } } });
   }
-  for (const data of chunks([...desired.values()], 1000)) {
+  for (const data of chunks([...desired.values()], teacherInsertBatchSize)) {
     await tx.teacherAssignment.createMany({ data });
   }
 }

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
@@ -59,15 +60,57 @@ async function validArtifact(path: string, sha256: string, size: number) {
   return info.size === size && (await sha256File(path)) === sha256;
 }
 
+const cachedArtifact =
+  /^[a-f0-9]{64}\.sqlite(?:\.gz|\.[a-f0-9-]{36}\.partial)?$/;
+
+// The worker owns one cache. Reserve the validated incoming generation before
+// downloading it so the previous full snapshot cannot double the disk budget.
+async function reserveSnapshotSpace(
+  dir: string,
+  manifest: StaticSnapshotManifest,
+  limit: number,
+) {
+  const raw = manifest.snapshot.sha256 + ".sqlite";
+  const compressed = manifest.compressedSnapshot.sha256 + ".sqlite.gz";
+  const files = [];
+  let remaining = limit - manifest.snapshot.size;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (
+      !entry.isFile() ||
+      entry.name === raw ||
+      !cachedArtifact.test(entry.name)
+    )
+      continue;
+    const path = join(dir, entry.name);
+    if (entry.name.endsWith(".partial")) {
+      await unlink(path);
+      continue;
+    }
+    const { size, mtimeMs } = await stat(path);
+    // Keep the current compressed artifact available for a verified retry.
+    if (entry.name === compressed) remaining -= size;
+    else files.push({ path, size, mtimeMs });
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const { path, size } of files) {
+    if (size <= remaining) remaining -= size;
+    else await unlink(path);
+  }
+}
+
 export async function materializeManifestSnapshot(input: {
   manifest: StaticSnapshotManifest;
   manifestUrl: string;
   cacheDir: string;
+  cacheLimitBytes?: number;
   fetchImpl?: SnapshotFetch;
 }) {
   const { manifest, cacheDir } = input;
   const fetchImpl = input.fetchImpl ?? fetch;
   await mkdir(cacheDir, { recursive: true });
+  if (input.cacheLimitBytes !== undefined) {
+    await reserveSnapshotSpace(cacheDir, manifest, input.cacheLimitBytes);
+  }
   const raw = `${cacheDir}/${manifest.snapshot.sha256}.sqlite`;
   if (
     await validArtifact(raw, manifest.snapshot.sha256, manifest.snapshot.size)
@@ -160,6 +203,7 @@ export async function runManifestImport(input: {
   prisma: PrismaClient;
   manifestUrl: string;
   cacheDir: string;
+  cacheLimitBytes?: number;
   dryRun: boolean;
   expectedSha256?: string;
   expectedGeneratedAt?: string;
@@ -194,6 +238,7 @@ export async function runManifestImport(input: {
     manifest,
     manifestUrl: input.manifestUrl,
     cacheDir: input.cacheDir,
+    cacheLimitBytes: input.cacheLimitBytes,
     fetchImpl: input.fetchImpl,
   });
   const { runImport } = await import("./import");

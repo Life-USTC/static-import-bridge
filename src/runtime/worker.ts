@@ -1,29 +1,8 @@
-import { readdir, stat, unlink, mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { createPrismaClient } from "../static-loader/prisma";
 import { runManifestImport } from "../static-loader/manifest-import";
 import { purgeImportGeneration } from "../static-loader/purge-import-generation";
 import { sameSnapshotTime } from "../static-loader/validation";
 import { Queue } from "./queue";
-
-async function pruneCache(dir: string) {
-  await mkdir(dir, { recursive: true });
-  const files = await Promise.all(
-    (await readdir(dir, { withFileTypes: true }))
-      .filter((e) => e.isFile())
-      .map(async (e) => {
-        const path = join(dir, e.name);
-        return { path, info: await stat(path) };
-      }),
-  );
-  let remaining = 2 * 1024 ** 3;
-  for (const { path, info } of files.sort(
-    (a, b) => b.info.mtimeMs - a.info.mtimeMs,
-  )) {
-    if (info.size <= remaining) remaining -= info.size;
-    else await unlink(path);
-  }
-}
 
 export async function worker(
   queue: Queue,
@@ -41,11 +20,11 @@ export async function worker(
         process.exit(1);
       }, 45 * 60_000);
       try {
-        await pruneCache(cacheDir);
         const report = await runManifestImport({
           prisma,
           manifestUrl: d?.manifest_url ?? manifestUrl,
           cacheDir,
+          cacheLimitBytes: 2 * 1024 ** 3,
           expectedSha256: d?.snapshot_sha256,
           expectedGeneratedAt: d?.generated_at,
           dryRun: false,
@@ -73,6 +52,7 @@ export async function worker(
         reconcileAt = Date.now() + 300_000;
       }
     }
-    await Bun.sleep(5000);
+    // Check once for a follow-up delivery before returning to the idle cadence.
+    await Bun.sleep(d ? 500 : 5000);
   }
 }
