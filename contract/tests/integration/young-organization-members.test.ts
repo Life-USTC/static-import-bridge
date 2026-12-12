@@ -80,8 +80,11 @@ staticImporterTest(
       { role: "organizer", organization: { sourceId: "02", name: "同名组织" } },
       { role: "sponsor", organization: { sourceId: "03", name: null } },
     ]);
-    // Cross the projection page boundary and preserve the unknown sponsor role.
-    const ids = Array.from({ length: 1001 }, (_, index) => "page-" + index);
+    // Cross two membership pages and preserve the unknown sponsor role.
+    const ids = Array.from(
+      { length: 2002 },
+      (_, index) => "page-" + String(index).padStart(4, "0"),
+    );
     await importer.$transaction((tx) =>
       syncYoungSnapshot(
         tx,
@@ -105,6 +108,37 @@ staticImporterTest(
       }),
     ).toBe(1);
 
+    // Drop the end of each page and keep its successor. A cursor based on
+    // a deleted row could skip the remaining stale memberships.
+    const remaining = [ids[0], ids[1000], ids[2000]];
+    await importer.$transaction((tx) =>
+      syncYoungSnapshot(
+        tx,
+        [
+          {
+            ...event,
+            organizationSources: {
+              organizer: { ids: remaining, complete: true },
+              sponsor: { ids: [], complete: false },
+            },
+          },
+        ],
+        new Date("2030-01-04T00:00:00Z"),
+      ),
+    );
+    expect(
+      await importer.youngEventOrganizationMember.findMany({
+        orderBy: [{ role: "asc" }, { organizationSourceId: "asc" }],
+        select: { role: true, organizationSourceId: true },
+      }),
+    ).toEqual([
+      ...remaining.map((organizationSourceId) => ({
+        role: "organizer",
+        organizationSourceId,
+      })),
+      { role: "sponsor", organizationSourceId: "03" },
+    ]);
+
     await importer.$transaction((tx) =>
       syncYoungSnapshot(
         tx,
@@ -114,7 +148,7 @@ staticImporterTest(
             organizationSources: { organizer: { ids: [], complete: true } },
           },
         ],
-        new Date("2030-01-04T00:00:00Z"),
+        new Date("2030-01-05T00:00:00Z"),
       ),
     );
     expect(
