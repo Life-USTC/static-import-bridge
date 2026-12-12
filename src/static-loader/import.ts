@@ -409,6 +409,8 @@ async function importSnapshot(
     if (plan?.officialProfiles) {
       plan.officialProfiles.courses.length = 0;
       plan.officialProfiles.sections.length = 0;
+      // Release compressed profiles before allocating the teacher relations.
+      Bun.gc(true);
     }
     const scheduleGroupMap = await step(
       upsertScheduleGroups,
@@ -427,6 +429,7 @@ async function importSnapshot(
       sectionDbIds,
     );
     sectionTeacherPairs.length = 0;
+    if (sectionDbIds.length) Bun.gc(true);
     await step(
       writeTeacherAssignments,
       tx,
@@ -483,6 +486,11 @@ async function importSnapshot(
         exams.map((exam) => exam.jwId),
       );
     });
+    if (scheduleGroups.length || exams.length) {
+      scheduleGroups.length = 0;
+      exams.length = 0;
+      Bun.gc(true);
+    }
     if (
       relatedCatalog.rules ||
       relatedCatalog.directory ||

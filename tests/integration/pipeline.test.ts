@@ -137,7 +137,8 @@ test("worker imports a published snapshot and consumes its durable delivery", as
           : new Response(compressed);
       },
     });
-    const manifestURL = new URL("snapshot-manifest.json", server.url).href;
+    const fixtureOrigin = server.url.origin;
+    const manifestURL = new URL("snapshot-manifest.json", fixtureOrigin).href;
     // The original Python table is deliberately retained to verify rollout.
     queue = new Database(join(root, "queue.sqlite"), { create: true });
     queue.exec(`CREATE TABLE deliveries (
@@ -147,13 +148,17 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         report_json TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL
       )`);
     const id = "pipeline-delivery-123456789";
+    const insertDelivery = queue.query(
+      `INSERT INTO deliveries (id,manifest_url,snapshot_sha256,generated_at,status,created_at,updated_at)
+       VALUES (?,?,?,?,'pending',1,1)`,
+    );
     function enqueue(id: string) {
-      queue!
-        .query(
-          `INSERT INTO deliveries (id,manifest_url,snapshot_sha256,generated_at,status,created_at,updated_at)
-          VALUES (?,?,?,?,'pending',1,1)`,
-        )
-        .run(id, manifestURL, manifest.snapshot.sha256, manifest.generatedAt);
+      insertDelivery.run(
+        id,
+        manifestURL,
+        manifest.snapshot.sha256,
+        manifest.generatedAt,
+      );
     }
     enqueue(id);
     const blocker = await pool.connect();
@@ -167,7 +172,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
           STATIC_IMPORT_QUEUE_DIR: root,
           STATIC_SNAPSHOT_CACHE_DIR: join(root, "cache"),
           STATIC_SNAPSHOT_MANIFEST_URL: manifestURL,
-          APP_PUBLIC_ORIGIN: server.url.origin,
+          APP_PUBLIC_ORIGIN: fixtureOrigin,
           EDGE_CACHE_PURGE_SECRET: "fixture",
         },
         stdout: "inherit",
@@ -217,37 +222,61 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     ).toBe(manifest.snapshot.sha256);
     rejectPurge = false;
     queue.query("UPDATE deliveries SET next_attempt_at=0 WHERE id=?").run(id);
-    async function completed(deliveryId: string, attempts = 1) {
-      const deadline = Date.now() + 120_000;
-      let row: {
+    const readDelivery = queue.query<
+      {
         status: string;
         attempts: number;
         report_json: string;
         last_error: string;
-      } | null = null;
-      while (Date.now() < deadline) {
-        row = queue!
-          .query(
-            "SELECT status,attempts,report_json,last_error FROM deliveries WHERE id=?",
-          )
-          .get(deliveryId) as typeof row;
-        if (row?.status === "succeeded" || worker!.exitCode !== null) break;
+      },
+      [string]
+    >(
+      "SELECT status,attempts,report_json,last_error FROM deliveries WHERE id=?",
+    );
+    async function completed(deliveryId: string, attempts = 1) {
+      const deadline = Date.now() + 120_000;
+      let row = readDelivery.get(deliveryId);
+      while (
+        row?.status !== "succeeded" &&
+        worker?.exitCode === null &&
+        Date.now() < deadline
+      ) {
         await Bun.sleep(100);
+        row = readDelivery.get(deliveryId);
       }
-      expect(row?.last_error).toBe("");
-      expect(row?.status).toBe("succeeded");
-      expect(row?.attempts).toBe(attempts);
-      const report = JSON.parse(row!.report_json);
+      if (!row) throw new Error(`Missing delivery ${deliveryId}`);
+      expect(row.last_error).toBe("");
+      expect(row.status).toBe("succeeded");
+      expect(row.attempts).toBe(attempts);
+      const report = JSON.parse(row.report_json);
       expect(report.snapshot.sha256).toBe(manifest.snapshot.sha256);
       return report;
     }
     expect((await completed(id, 3)).outcome).toBe("unchanged");
     await checkImportedFacts(pool);
+    const readScheduleLinks = () =>
+      pool.query(`
+        SELECT s.id, s.periods, p."B" AS teacher, p.periods AS participation
+        FROM "Schedule" s JOIN "_ScheduleTeachers" p ON p."A"=s.id
+        ORDER BY s.date
+      `);
+    const original = (await readScheduleLinks()).rows;
+    expect(original.map((row) => row.participation)).toEqual(
+      source.schedules.map((row) => row.periods),
+    );
+    // A changed semester must correct both values without replacing the schedule.
+    await pool.query('UPDATE "Schedule" SET periods=99 WHERE id=$1', [
+      original[0].id,
+    ]);
+    await pool.query('UPDATE "_ScheduleTeachers" SET periods=99 WHERE "A"=$1', [
+      original[0].id,
+    ]);
     for (const day of [2, 3, 4]) {
       ({ compressed, manifest } = await generation(day));
       const id = "pipeline-generation-" + day;
       enqueue(id);
       expect((await completed(id)).outcome).toBe("committed");
+      expect((await readScheduleLinks()).rows).toEqual(original);
       const status = await readFile("/proc/" + worker.pid + "/status", "utf8");
       const peakKiB = Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1]);
       const rssKiB = Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1]);

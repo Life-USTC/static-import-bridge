@@ -12,6 +12,8 @@ export {
   type SnapshotRow,
 } from "./snapshot-values";
 
+const scheduleTable = "jw_ws_schedule_table_datum_result_scheduleList";
+
 export class Snapshot {
   readonly readTables = new Set<string>();
   private readonly db: Database;
@@ -155,6 +157,34 @@ export class Snapshot {
     return row.count;
   }
 
+  private tableColumns(table: string) {
+    const rows = this.db
+      .query("SELECT name FROM pragma_table_info(?)")
+      .all(table) as { name: string }[];
+    return new Set(rows.map((row) => row.name));
+  }
+
+  *iterateScheduleTeachers(): Generator<SnapshotRow> {
+    this.readTables.add(scheduleTable);
+    const columns = this.tableColumns(scheduleTable);
+    const fields = [
+      "lessonId",
+      "teacherId",
+      "personId",
+      "personName",
+      "semester_id",
+    ];
+    // Sparse snapshots omit optional upstream fields. Preserve the first
+    // observation for each section, teacher and semester even with an index.
+    const projection = fields.map((field) =>
+      columns.has(field) ? `"${field}"` : `NULL AS "${field}"`,
+    );
+    const order = columns.has("store_id") ? 'ORDER BY "store_id"' : "";
+    yield* this.db
+      .query(`SELECT ${projection.join(", ")} FROM "${scheduleTable}" ${order}`)
+      .iterate() as Iterable<SnapshotRow>;
+  }
+
   /** Object children often use their parent's primary key. Verify this on
    * each snapshot before using the direct lookup. Older layouts can contain
    * multiple children, where the lowest store_id wins within the semester. */
@@ -178,7 +208,7 @@ export class Snapshot {
   }
 
   *iterateRoomHierarchy() {
-    const base = "jw_ws_schedule_table_datum_result_scheduleList_room";
+    const base = scheduleTable + "_room";
     this.readTables.add(base);
     // Snapshot v6 can omit optional upstream fields. Keep the projected
     // business fields and discard fetch IDs and positions before DISTINCT.
@@ -204,11 +234,9 @@ export class Snapshot {
     ] as const;
     const projected = groups
       .map(([alias, table, fields]) => {
-        const columns = this.db
-          .query("SELECT name FROM pragma_table_info(?)")
-          .all(table) as { name: string }[];
+        const columns = this.tableColumns(table);
         return fields
-          .filter((field) => columns.some((c) => c.name === field))
+          .filter((field) => columns.has(field))
           .map((field) => `${alias}."${field}" AS "${alias}_${field}"`);
       })
       .flat();
@@ -236,18 +264,14 @@ export class Snapshot {
   }
 
   *iterateSchedulesByLesson(): Generator<SnapshotRow> {
-    const table = "jw_ws_schedule_table_datum_result_scheduleList";
+    const table = scheduleTable;
     const room = table + "_room";
     this.readTables.add(table);
     this.readTables.add(room);
-    const hasColumn = (name: string, field: string) =>
-      this.db
-        .query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
-        .get(name, field);
-    if (!hasColumn(table, "lessonId")) return;
+    if (!this.tableColumns(table).has("lessonId")) return;
     // Preserve the historical source order within each lesson, including
     // duplicates delivered under different semester contexts.
-    const sql = `SELECT s.*, ${hasColumn(room, "id") ? "r.id" : "NULL"} AS nestedRoomId
+    const sql = `SELECT s.*, ${this.tableColumns(room).has("id") ? "r.id" : "NULL"} AS nestedRoomId
       FROM "${table}" s ${this.firstRoomChild(room, "r", "s")}
       ORDER BY CAST(s.lessonId AS INTEGER), CAST(s.semester_id AS INTEGER), s.store_id`;
     yield* this.db.query(sql).iterate() as Iterable<SnapshotRow>;
