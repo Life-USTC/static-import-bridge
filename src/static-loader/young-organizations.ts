@@ -60,6 +60,59 @@ export function loadYoungOrganizationNames(
   });
 }
 
+async function removeStaleMemberships(
+  tx: Prisma.TransactionClient,
+  builds: YoungEventBuild[],
+  eventIds: ReadonlyMap<string, number>,
+): Promise<void> {
+  for (const batch of chunks(builds, 500)) {
+    const complete = new Map<number, Map<string, Set<string>>>();
+    for (const build of batch) {
+      const roles = new Map<string, Set<string>>();
+      for (const role of ROLES) {
+        const source = build.organizationSources?.[role];
+        if (source?.complete) roles.set(role, new Set(source.ids));
+      }
+      if (!roles.size) continue;
+      const eventId = eventIds.get(build.youngId);
+      if (eventId === undefined)
+        throw new Error(
+          "Missing imported Young event for organization membership",
+        );
+      complete.set(eventId, roles);
+    }
+    if (!complete.size) continue;
+
+    const ids = [...complete.keys()];
+    const pageSize = 1000;
+    let cursor: Prisma.YoungEventOrganizationMemberWhereUniqueInput | undefined;
+    for (;;) {
+      const page = await tx.youngEventOrganizationMember.findMany({
+        where: { eventId: { in: ids } },
+        select: { eventId: true, role: true, organizationSourceId: true },
+        orderBy: [
+          { eventId: "asc" },
+          { role: "asc" },
+          { organizationSourceId: "asc" },
+        ],
+        take: pageSize + 1,
+        cursor,
+      });
+      // The last processed row may be deleted. Keep an unprocessed row as
+      // the inclusive cursor for the next page.
+      const next = page.length > pageSize ? page.pop() : undefined;
+      const stale = page.filter((row) => {
+        const desired = complete.get(row.eventId)?.get(row.role);
+        return desired !== undefined && !desired.has(row.organizationSourceId);
+      });
+      for (const OR of chunks(stale, 250))
+        await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
+      if (!next) break;
+      cursor = { eventId_role_organizationSourceId: next };
+    }
+  }
+}
+
 export async function syncYoungOrganizations(
   tx: Prisma.TransactionClient,
   builds: YoungEventBuild[],
@@ -68,29 +121,7 @@ export async function syncYoungOrganizations(
   observedAt: Date,
 ): Promise<void> {
   const namesById = new Map(names.map((row) => [row.sourceId, row]));
-  for (const batch of chunks(builds, 500)) {
-    const OR: Prisma.YoungEventOrganizationMemberWhereInput[] = [];
-    for (const build of batch) {
-      for (const role of ROLES) {
-        const source = build.organizationSources?.[role];
-        if (!source?.complete) continue;
-        const eventId = eventIds.get(build.youngId);
-        if (eventId === undefined)
-          throw new Error(
-            "Missing imported Young event for organization membership",
-          );
-        OR.push({
-          eventId,
-          role,
-          ...(source.ids.length
-            ? { organizationSourceId: { notIn: source.ids } }
-            : {}),
-        });
-      }
-    }
-    if (OR.length)
-      await tx.youngEventOrganizationMember.deleteMany({ where: { OR } });
-  }
+  await removeStaleMemberships(tx, builds, eventIds);
 
   if (builds.length > 0) {
     // Include observations left by an older worker during schema rollout.
