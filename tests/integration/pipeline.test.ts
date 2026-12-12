@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { Pool } from "pg";
+import source from "../fixtures/static-loader-source.json";
+import { checkImportedFacts, checkSnapshotFacts } from "./source-facts";
 
 // CI supplies a migrated database with the real restricted importer role.
 // Exercise the shipped worker, manifest verification, transaction and durable
@@ -51,14 +53,23 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         (6,'fixture-young','{"id":"fixture-young","itemName":"From ended list"}');
       CREATE TABLE young_student_series_items
         (parent_id TEXT, young_id TEXT, payload_json TEXT, observed_at TEXT, fetch_id INTEGER);
-      INSERT INTO young_student_series_items VALUES('fixture-young','fixture-session',
-        '{"id":"fixture-session","pid":"fixture-young","itemName":"Ended session","itemStatus":34,"applyStatus":28,"module":"m"}',
-        '${sourceTime.toISOString()}',7),
+      INSERT INTO young_student_series_items VALUES
         ('fixture-young','fixture-expired','{"id":"fixture-expired","pid":"fixture-young"}','${expiredTime.toISOString()}',9);
+      INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
+        VALUES(42,401,101,701,301,301,'Fixture teacher','2025-09-08',1,945,945,2,0);
       CREATE TABLE young_student_title_history (young_id TEXT, payload_json TEXT, fetch_id INTEGER);
       INSERT INTO young_student_title_history VALUES('fixture-title-history',
         '{"id":"fixture-title-history","itemName":"Title search only","itemStatus":34,"applyStatus":28,"module":"z"}',8);
     `);
+    snapshot
+      .query("INSERT INTO young_student_series_items VALUES(?,?,?,?,7)")
+      .run(
+        source.session.pid,
+        source.session.id,
+        JSON.stringify(source.session),
+        sourceTime.toISOString(),
+      );
+    checkSnapshotFacts(snapshot);
     // Exercise real mapped rows and change their values on each generation.
     snapshot.exec(`UPDATE metadata SET value='10000' WHERE key='jw_schedule_chunk_size';
         CREATE TEMP TABLE seq AS WITH RECURSIVE numbers(n) AS
@@ -231,6 +242,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       return report;
     }
     expect((await completed(id, 3)).outcome).toBe("unchanged");
+    await checkImportedFacts(pool);
     for (const day of [2, 3, 4]) {
       ({ compressed, manifest } = await generation(day));
       const id = "pipeline-generation-" + day;
@@ -253,15 +265,9 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       expect(peakKiB).toBeLessThan(2500 * 1024);
     }
     expect(purges).toBe(4);
-    const result =
-      await pool.query(`SELECT section.code, course."nameCn", semester.code AS semester
-        FROM "Section" section JOIN "Course" course ON course.id=section."courseId"
-        JOIN "Semester" semester ON semester.id=section."semesterId" WHERE section."jwId"=101`);
-    expect(result.rows).toEqual([
-      { code: "FIXTURE.01", nameCn: "Fixture course", semester: "202501" },
-    ]);
+    await checkImportedFacts(pool);
     const rawEvent = await pool.query(`
-      SELECT "limitNum", "rawJson"->'canSubmitWork' AS "canSubmitWork",
+      SELECT "isActive", "limitNum", "rawJson"->'canSubmitWork' AS "canSubmitWork",
              "rawJson"->'itemLimitNum' AS "rawLimit",
              "rawJson"->'nested' AS nested,
              "rawJson"->>'bigIdentifier' AS "bigIdentifier"
@@ -269,23 +275,12 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     `);
     expect(rawEvent.rows).toEqual([
       {
+        isActive: true,
         limitNum: 8,
         canSubmitWork: false,
         rawLimit: 8,
         nested: { values: [] },
         bigIdentifier: "1296303965593841666",
-      },
-    ]);
-    const series = await pool.query(`
-      SELECT name, "isActive", "moduleCode", "rawJson"->>'pid' AS parent
-      FROM "YoungEvent" WHERE "youngId"='fixture-session'
-    `);
-    expect(series.rows).toEqual([
-      {
-        name: "Ended session",
-        isActive: false,
-        moduleCode: "m",
-        parent: "fixture-young",
       },
     ]);
     const titleHistory = await pool.query(`
@@ -349,6 +344,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     const replayId = "pipeline-observation-backfill";
     enqueue(replayId);
     expect((await completed(replayId)).outcome).toBe("committed");
+    await checkImportedFacts(pool);
     expect((await readObservations()).rows).toEqual([
       { ...observations[0], observedAt: newer },
       ...observations.slice(1),
