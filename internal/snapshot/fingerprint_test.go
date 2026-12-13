@@ -46,9 +46,30 @@ func TestAcademicFingerprint(t *testing.T) {
 	if first == nil {
 		t.Fatal("omitted supported SQLite fingerprint")
 	}
-	apply("UPDATE metadata SET value='second';UPDATE upstream_fetches SET status=0;UPDATE young_events SET payload='next'")
-	if !key().Equal(first) {
-		t.Fatal("unrelated updates invalidated academic reuse")
+	_, young := source.SourceFingerprints(t.Context())
+	if len(young) != 2 || young["young_events"] == "" || young["upstream_fetches"] == "" {
+		t.Fatal("incomplete Young inventory")
+	}
+	apply("UPDATE metadata SET value='second'")
+	academic, current := source.SourceFingerprints(t.Context())
+	if !first.Equal(academic) || !young.Equal(current) {
+		t.Fatal("unrelated metadata invalidated reuse")
+	}
+	for _, mutation := range []string{
+		"UPDATE upstream_fetches SET status=0",
+		"UPDATE young_events SET payload=zeroblob(16384)",
+		"UPDATE young_events SET payload=zeroblob(16383)||'x'",
+		"ALTER TABLE young_events ADD COLUMN extra",
+		"CREATE TABLE young_children(payload)",
+		"DELETE FROM young_events",
+		"DROP TABLE young_children",
+	} {
+		apply(mutation)
+		academic, current = source.SourceFingerprints(t.Context())
+		if !first.Equal(academic) || len(current) == 0 || young.Equal(current) {
+			t.Fatalf("incorrect source change for %s", mutation)
+		}
+		young = current
 	}
 	apply("UPDATE academic SET payload=zeroblob(16383)||'x'")
 	second := key()
@@ -64,13 +85,13 @@ func TestAcademicFingerprint(t *testing.T) {
 	}
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if source.AcademicFingerprints(cancelCtx) != nil {
+	if a, y := source.SourceFingerprints(cancelCtx); a != nil || y != nil {
 		t.Fatal("canceled scan produced a reuse key")
 	}
 	if err = os.WriteFile(path+"-wal", []byte("partial"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if key() != nil {
+	if a, y := source.SourceFingerprints(t.Context()); a != nil || y != nil {
 		t.Fatal("reused a database with uncheckpointed writes")
 	}
 }

@@ -19,6 +19,7 @@ import (
 const youngObservationRevision = 11
 
 type youngPlan struct {
+	reused   *validatedYoung
 	Events   []activity
 	SyncedAt *time.Time
 	YoungReceipts
@@ -169,12 +170,11 @@ func syncYoung(tx *gorm.DB, plan youngPlan) (*time.Time, error) {
 	if plan.SyncedAt == nil || plan.Events == nil {
 		return nil, nil
 	}
-	var current State
-	err := tx.First(&current, "id = ?", "global").Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	current, err := globalState(tx)
+	if err != nil {
 		return nil, err
 	}
-	if current.YoungSyncedAt != nil && !plan.SyncedAt.After(*current.YoungSyncedAt) {
+	if current != nil && current.YoungSyncedAt != nil && !plan.SyncedAt.After(*current.YoungSyncedAt) {
 		if plan.SyncedAt.Equal(*current.YoungSyncedAt) && current.Revision < youngObservationRevision {
 			return nil, writeYoungObservations(tx, plan.Observations)
 		}

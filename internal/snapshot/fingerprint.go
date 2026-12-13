@@ -34,18 +34,31 @@ func (f Fingerprints) SameTables(other Fingerprints, names ...string) bool {
 	return true
 }
 
-// Read table pages, including overflow pages, in a single physical pass.
-// Fetch receipts, metadata and Young observations are validated separately.
-// Unsupported SQLite builds or unsafe layouts must always take the full path.
+// AcademicFingerprints returns only keys for academic planning.
 func (d *Database) AcademicFingerprints(ctx context.Context) Fingerprints {
-	value, err := d.academicFingerprints(ctx)
-	if err != nil {
-		return nil
-	}
-	return value
+	academic, _ := d.SourceFingerprints(ctx)
+	return academic
 }
 
-func (d *Database) academicFingerprints(ctx context.Context) (Fingerprints, error) {
+// SourceFingerprints separates academic sources from Young records and their
+// fetch receipts in a single pass over table and overflow pages. The caller
+// checks metadata separately. Unsupported layouts disable all reuse.
+func (d *Database) SourceFingerprints(ctx context.Context) (academic, young Fingerprints) {
+	academic, err := d.tableFingerprints(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	young = Fingerprints{}
+	for name, digest := range academic {
+		if name == "upstream_fetches" || strings.HasPrefix(name, "young_") {
+			young[name] = digest
+			delete(academic, name)
+		}
+	}
+	return academic, young
+}
+
+func (d *Database) tableFingerprints(ctx context.Context) (Fingerprints, error) {
 	for _, suffix := range []string{"-wal", "-journal"} {
 		if info, err := os.Stat(d.path + suffix); err == nil && info.Size() > 0 || err != nil && !os.IsNotExist(err) {
 			return nil, errors.New("source has an outstanding journal")
@@ -79,7 +92,7 @@ func (d *Database) academicFingerprints(ctx context.Context) (Fingerprints, erro
 		if table.Type != "table" || table.Root < 1 {
 			return nil, errors.New("unsupported SQLite source layout")
 		}
-		if table.Name == "metadata" || table.Name == "upstream_fetches" || strings.HasPrefix(table.Name, "young_") {
+		if table.Name == "metadata" {
 			continue
 		}
 		h := sha256.New()
@@ -92,7 +105,7 @@ func (d *Database) academicFingerprints(ctx context.Context) (Fingerprints, erro
 		missing[table.Name] = true
 	}
 	if len(names) == 0 {
-		return nil, errors.New("no academic inputs")
+		return nil, errors.New("no source tables")
 	}
 	pages, err := db.Raw("SELECT name,pageno FROM main.dbstat('main') WHERE name IN ? ORDER BY pageno", names).Rows()
 	if err != nil {

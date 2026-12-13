@@ -50,7 +50,7 @@ func (p *academicPlan) counts(young youngPlan) RecordCounts {
 		"courses": int64(len(p.Courses) + len(p.OfficialOnly)), "sections": int64(len(p.Sections)),
 		"teachers": int64(len(p.Teachers)), "scheduleGroups": int64(len(p.Groups)), "schedules": int64(p.ScheduleCount),
 		"exams": int64(len(p.Exams)), "rooms": int64(len(p.Rooms)), "buildings": int64(len(p.Buildings)),
-		"campuses": int64(len(p.Campuses)), "adminClasses": int64(len(p.AdminClasses)), "youngEvents": int64(len(young.Events)),
+		"campuses": int64(len(p.Campuses)), "adminClasses": int64(len(p.AdminClasses)), "youngEvents": young.count(),
 	}
 }
 
@@ -279,10 +279,10 @@ func RunImport(ctx context.Context, db *gorm.DB, config ImportConfig) (Report, e
 		}
 	}
 	plan := importPlan{scope: scope, generation: generation}
-	var inputs snapshot.Fingerprints
+	var inputs, youngInputs snapshot.Fingerprints
 	var last *academicReference
 	if config.Reuse != nil && !config.DryRun {
-		inputs = source.AcademicFingerprints(ctx)
+		inputs, youngInputs = source.SourceFingerprints(ctx)
 		last = config.Reuse.previous.Load()
 	}
 	plan.academicPlan, report.PlannedRecordCounts = config.Reuse.load(inputs, scope)
@@ -295,27 +295,27 @@ func RunImport(ctx context.Context, db *gorm.DB, config ImportConfig) (Report, e
 	if plan.related, err = loadRelatedCatalog(ctx, source, meta, last.programsFor(inputs)); err != nil {
 		return report, err
 	}
-	if plan.young.Events, err = LoadYoungEvents(ctx, source, meta); err != nil {
+	plan.young, err = config.Reuse.planYoung(ctx, source, meta, youngInputs)
+	if err != nil {
 		return report, err
-	}
-	if plan.young.SyncedAt, err = YoungSnapshotSyncedAt(ctx, source, meta); err != nil {
-		return report, err
-	}
-	if plan.young.SyncedAt != nil {
-		if plan.young.YoungReceipts, err = LoadYoungReceipts(ctx, source); err != nil {
-			return report, err
-		}
 	}
 	var candidate *academicReference
 	if plan.reused {
-		report.PlannedRecordCounts["youngEvents"] = int64(len(plan.young.Events))
+		report.PlannedRecordCounts["youngEvents"] = plan.young.count()
 	} else {
 		report.PlannedRecordCounts = plan.counts(plan.young)
 		candidate = referenceFor(inputs, scope, plan.academicPlan, report.PlannedRecordCounts)
 	}
 	err = Transaction(ctx, db, func(tx *gorm.DB) error {
-		done, err := Check(tx, generation)
+		state, err := globalState(tx)
+		if err != nil {
+			return err
+		}
+		done, err := Allows(state, generation)
 		if err != nil || done && !config.DryRun {
+			return err
+		}
+		if err = plan.young.recheck(ctx, source, meta, state); err != nil {
 			return err
 		}
 		return plan.apply(ctx, tx, source, &report)
@@ -329,6 +329,7 @@ func RunImport(ctx context.Context, db *gorm.DB, config ImportConfig) (Report, e
 	}
 	if report.DatabaseRecordCounts != nil {
 		report.Outcome = "committed"
+		config.Reuse.rememberYoung(generation, meta, plan.young, youngInputs)
 		if candidate != nil {
 			candidate.programs = plan.programs
 			config.Reuse.previous.Store(candidate)

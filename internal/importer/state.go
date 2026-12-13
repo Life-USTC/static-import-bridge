@@ -110,17 +110,27 @@ func Transaction(ctx context.Context, db *gorm.DB, work func(*gorm.DB) error) er
 		return work(tx.Session(&gorm.Session{SkipDefaultTransaction: true}))
 	})
 }
-func Check(tx *gorm.DB, incoming Generation) (bool, error) {
-	var state State
-	err := tx.First(&state, "id = ?", "global").Error
+
+func globalState(tx *gorm.DB) (*State, error) {
+	var current State
+	err := tx.First(&current, "id = ?", "global").Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return Allows(nil, incoming)
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
+}
+
+func Check(tx *gorm.DB, incoming Generation) (bool, error) {
+	current, err := globalState(tx)
 	if err != nil {
 		return false, err
 	}
-	return Allows(&state, incoming)
+	return Allows(current, incoming)
 }
+
 func Record(tx *gorm.DB, id string, incoming Generation, youngSyncedAt *time.Time) error {
 	if err := incoming.validate(); err != nil {
 		return err
