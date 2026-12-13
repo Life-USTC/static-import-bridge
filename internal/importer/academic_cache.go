@@ -16,10 +16,30 @@ type AcademicCache struct {
 }
 
 type academicReference struct {
-	inputs snapshot.Fingerprints
-	scope  Completeness
-	plan   academicPlan
-	counts RecordCounts
+	inputs   snapshot.Fingerprints
+	scope    Completeness
+	plan     academicPlan
+	counts   RecordCounts
+	programs *programReceipt
+}
+
+// A program receipt is small and immutable. Reuse also requires current
+// metadata counts and the same database digest under the import lock.
+type programReceipt struct {
+	digest                    string
+	studyPlans, publicModules int
+}
+
+func (last *academicReference) programsFor(inputs snapshot.Fingerprints) *programReceipt {
+	if last == nil || last.programs == nil {
+		return nil
+	}
+	for _, table := range []string{programTree, programPlans, programModules, programMemberships} {
+		if inputs[table] == "" || inputs[table] != last.inputs[table] {
+			return nil
+		}
+	}
+	return last.programs
 }
 
 func (c *AcademicCache) load(inputs snapshot.Fingerprints, scope Completeness) (*academicPlan, RecordCounts) {
@@ -51,7 +71,7 @@ func referenceFor(inputs snapshot.Fingerprints, scope Completeness, p *academicP
 		Courses: p.Courses, OfficialOnly: p.OfficialOnly, Lookups: p.Lookups, Teachers: p.Teachers,
 		Profiles: CatalogProfiles{Courses: keys}, Digests: p.Digests, profileContext: p.profileContext, parentCourses: p.parentCourses,
 	}
-	return &academicReference{inputs, scope, summary, maps.Clone(counts)}
+	return &academicReference{inputs: inputs, scope: scope, plan: summary, counts: maps.Clone(counts)}
 }
 
 // A slot-only change cannot affect campuses, courses or lookups. It can

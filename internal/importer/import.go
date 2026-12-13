@@ -80,6 +80,7 @@ type importPlan struct {
 	generation Generation
 	young      youngPlan
 	related    RelatedCatalog
+	programs   *programReceipt
 }
 
 func (p *importPlan) changes(tx *gorm.DB) (map[string]bool, bool, error) {
@@ -162,12 +163,9 @@ func (p *importPlan) apply(ctx context.Context, tx *gorm.DB, source *snapshot.Da
 	if err = p.writeHistory(ctx, tx, source, refs, sections); err != nil {
 		return fmt.Errorf("academic history: %w", err)
 	}
-	if p.related.Directory != nil || p.related.Rules != nil || p.related.Programs != nil {
-		stats, err := ReplaceRelatedCatalog(tx, p.related)
-		if err != nil {
-			return fmt.Errorf("related catalog: %w", err)
-		}
-		report.Reconciliation.OfficialRelationships = &stats
+	report.Reconciliation.OfficialRelationships, p.programs, err = p.related.replace(ctx, tx, source)
+	if err != nil {
+		return fmt.Errorf("related catalog: %w", err)
 	}
 	synced, err := syncYoung(tx, p.young)
 	if err != nil {
@@ -288,7 +286,7 @@ func RunImport(ctx context.Context, db *gorm.DB, config ImportConfig) (Report, e
 			return Report{}, fmt.Errorf("academic plan: %w", err)
 		}
 	}
-	if plan.related, err = LoadRelatedCatalog(ctx, source, meta); err != nil {
+	if plan.related, err = loadRelatedCatalog(ctx, source, meta, last.programsFor(inputs)); err != nil {
 		return report, err
 	}
 	if plan.young.Events, err = LoadYoungEvents(ctx, source, meta); err != nil {
@@ -326,6 +324,7 @@ func RunImport(ctx context.Context, db *gorm.DB, config ImportConfig) (Report, e
 	if report.DatabaseRecordCounts != nil {
 		report.Outcome = "committed"
 		if candidate != nil {
+			candidate.programs = plan.programs
 			config.Reuse.previous.Store(candidate)
 		}
 	}

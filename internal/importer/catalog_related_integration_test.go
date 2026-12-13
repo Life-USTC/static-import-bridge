@@ -16,7 +16,7 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		t.Skip("disposable PostgreSQL not configured")
 	}
 	source, metadata := relatedFixture(t, "")
-	catalog, err := LoadRelatedCatalog(t.Context(), source, metadata)
+	catalog, err := loadRelatedCatalog(t.Context(), source, metadata, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,14 +38,34 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		if err = tx.Create(&[]CatalogRecord{stale, outside}).Error; err != nil {
 			return err
 		}
-		stats, err := ReplaceRelatedCatalog(tx, catalog)
+		// A worker with a matching source fingerprint can encounter a fresh
+		// database. An absent program receipt still requires a complete load.
+		_, digest, err := orderedCatalogRecords(catalog.Programs)
 		if err != nil {
 			return err
+		}
+		previousPrograms := &programReceipt{digest: digest, studyPlans: 1, publicModules: 1}
+		cached, err := loadRelatedCatalog(t.Context(), source, metadata, previousPrograms)
+		if err != nil {
+			return err
+		}
+		stats, receipt, err := cached.replace(t.Context(), tx, source)
+		if err != nil {
+			return err
+		}
+		if receipt == nil || receipt.digest != digest {
+			t.Fatal("unexpected program receipt")
 		}
 		if stats.Substitutions == nil || *stats.Substitutions != 1 || stats.GroupSources == nil || *stats.GroupSources != 1 || stats.StudyPlans == nil || *stats.StudyPlans != 1 || stats.PublicModules == nil || *stats.PublicModules != 1 {
 			t.Fatalf("stats %+v", stats)
 		}
 		var matching int64
+		if err = tx.Model(&CatalogRecord{}).Where("source = ?", "program").Count(&matching).Error; err != nil || matching != 3 {
+			t.Fatalf("missing program records after recovery: %d %v", matching, err)
+		}
+		if _, current, err := cached.replace(t.Context(), tx, source); err != nil || current != previousPrograms {
+			t.Fatalf("matching receipt was recomputed: %v", err)
+		}
 		if err = tx.Model(&CatalogRecord{}).Where(`source = 'substitution' AND key = '7' AND "courseCodes" = ARRAY['A','B','C'] AND payload->>'id' = '7'`).Count(&matching).Error; err != nil {
 			return err
 		}
@@ -62,10 +82,10 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		if err = tx.Model(&CatalogRecord{}).Select("ctid::text").Where("source = ?", "substitution").Scan(&before).Error; err != nil {
 			return err
 		}
-		if _, err = ReplaceRelatedCatalog(tx, catalog); err != nil {
+		if _, _, err = catalog.replace(t.Context(), tx, source); err != nil {
 			return err
 		}
-		if _, err = ReplaceRelatedCatalog(tx, RelatedCatalog{}); err != nil {
+		if _, _, err = (RelatedCatalog{}).replace(t.Context(), tx, source); err != nil {
 			return err
 		}
 		if err = tx.Model(&CatalogRecord{}).Select("ctid::text").Where("source = ?", "substitution").Scan(&after).Error; err != nil {
@@ -74,7 +94,7 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		if before != after {
 			t.Fatal("replay or unavailable source rewrote records")
 		}
-		if _, err = ReplaceRelatedCatalog(tx, RelatedCatalog{Rules: []CatalogRecord{}}); err == nil {
+		if _, _, err = (RelatedCatalog{Rules: []CatalogRecord{}}).replace(t.Context(), tx, source); err == nil {
 			t.Fatal("empty declared source accepted")
 		}
 		var previous CatalogState
@@ -94,7 +114,7 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		}
 		abort := errors.New("rollback related catalog")
 		if err = tx.Transaction(func(inner *gorm.DB) error {
-			if _, err := ReplaceRelatedCatalog(inner, changed); err != nil {
+			if _, _, err := changed.replace(t.Context(), inner, source); err != nil {
 				return err
 			}
 			var count int64
@@ -121,7 +141,7 @@ func TestPostgresRelatedCatalog(t *testing.T) {
 		if matching != 1 {
 			t.Fatal("rollback failed to restore rows")
 		}
-		if _, err = ReplaceRelatedCatalog(tx, changed); err != nil {
+		if _, _, err = changed.replace(t.Context(), tx, source); err != nil {
 			return err
 		}
 		if err = tx.Model(&CatalogRecord{}).Where("source = ?", "other").Count(&matching).Error; err != nil {

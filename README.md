@@ -57,8 +57,12 @@ precedence over the budget. One-shot imports leave other generations in place.
 A long-running worker keeps a bounded set of reference rows and digests from
 its last commit. SQLite table fingerprints, source scope and database state
 must agree before reuse. After restart or whenever the page inventory is
-unavailable the importer can rebuild the plan. It reconciles schedules in
-batches of up to 500 sections. The shortcut for a fresh target checks for
+unavailable the importer can rebuild the plan. For study plans it retains
+only two counts and a digest. The worker verifies each published row count
+and rechecks the digest under the import lock before skipping those documents.
+
+The worker reconciles schedules in batches of up to 500 sections.
+The shortcut for a fresh target checks for
 any schedule inside the same locked transaction as the writes. A partially
 populated target always uses reconciliation.
 

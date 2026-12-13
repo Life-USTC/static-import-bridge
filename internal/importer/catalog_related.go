@@ -35,10 +35,11 @@ type CatalogDirectory struct {
 	GroupPaths, GroupMembers int64
 }
 type RelatedCatalog struct {
-	// nil means unavailable and must preserve the database source. A non-nil
-	// empty slice is a declared empty source, rejected before replacement.
-	Rules, Programs []CatalogRecord
-	Directory       *CatalogDirectory
+	// No rows or receipt means unavailable. Preserve that database source.
+	// A non-nil empty slice is a declared empty source, rejected before replacement.
+	Rules, Programs  []CatalogRecord
+	Directory        *CatalogDirectory
+	previousPrograms *programReceipt
 }
 
 func catalogDocument(value any) (any, error) {
@@ -364,7 +365,7 @@ func loadCatalogPrograms(ctx context.Context, source *snapshot.Database) ([]Cata
 	})
 	return result, err
 }
-func LoadRelatedCatalog(ctx context.Context, source *snapshot.Database, metadata map[string]string) (RelatedCatalog, error) {
+func loadRelatedCatalog(ctx context.Context, source *snapshot.Database, metadata map[string]string, previous *programReceipt) (RelatedCatalog, error) {
 	var result RelatedCatalog
 	available, err := catalogAvailable(ctx, source, metadata, []string{substitutionTable})
 	if err != nil {
@@ -395,7 +396,9 @@ func LoadRelatedCatalog(ctx context.Context, source *snapshot.Database, metadata
 		if err != nil {
 			return result, err
 		}
-		if available {
+		if available && previous != nil {
+			result.previousPrograms = previous
+		} else if available {
 			result.Programs, err = loadCatalogPrograms(ctx, source)
 		}
 	}

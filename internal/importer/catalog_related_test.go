@@ -45,7 +45,7 @@ func relatedFixture(t *testing.T, mutation string) (*snapshot.Database, map[stri
 }
 func TestRelatedCatalogSnapshot(t *testing.T) {
 	source, metadata := relatedFixture(t, "")
-	catalog, err := LoadRelatedCatalog(t.Context(), source, metadata)
+	catalog, err := loadRelatedCatalog(t.Context(), source, metadata, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestRelatedCatalogValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, metadata := relatedFixture(t, tc.mutation)
-			catalog, err := LoadRelatedCatalog(t.Context(), source, metadata)
+			catalog, err := loadRelatedCatalog(t.Context(), source, metadata, nil)
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v err=%v", tc.valid, err)
 			}

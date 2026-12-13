@@ -44,7 +44,16 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 	if err := Record(tx, "global", Generation{time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), strings.Repeat("4", 64), 9}, nil); err != nil {
 		t.Fatal(err)
 	}
-	path := academicFixture(t, referenceProfileFixture)
+	related, err := os.ReadFile("../../tests/fixtures/catalog-related-snapshot.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The academic fixture already owns the metadata table.
+	_, extra, ok := strings.Cut(string(related), ";")
+	if !ok {
+		t.Fatal("incomplete related catalog fixture")
+	}
+	path := academicFixture(t, referenceProfileFixture+extra)
 	cache := &AcademicCache{}
 	run := func() {
 		t.Helper()
@@ -57,6 +66,11 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 		if err != nil || r.Outcome != "committed" || r.PlannedRecordCounts["sections"] != 1 {
 			t.Fatalf("generation: %v %v", r, err)
 		}
+		stats := r.Reconciliation.OfficialRelationships
+		if stats == nil || stats.StudyPlans == nil || *stats.StudyPlans != 1 || stats.PublicModules == nil || *stats.PublicModules != 1 {
+			t.Fatalf("changed study plan counts: %+v", stats)
+		}
+		*stats.StudyPlans = 900 // Reports must never alias the committed receipt.
 	}
 	run()
 	db, err := sql.Open("sqlite3", path)
@@ -72,6 +86,9 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 	if supported != (previous != nil) {
 		t.Error("unexpected reference cache availability")
 	}
+	if supported && (previous == nil || previous.programs == nil || previous.programs.studyPlans != 1) {
+		t.Fatal("missing committed program receipt")
+	}
 	if _, err = db.Exec("UPDATE metadata SET value='2026-01-01T00:01:00Z' WHERE key='generated_at'"); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +103,12 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 	if err = tx.Model(&State{}).Where(`id=?`, "semester:401").Update("snapshotSha256", strings.Repeat("e", 64)).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err = tx.Model(&CatalogState{}).Where("source=?", "program").Update("digest", strings.Repeat("f", 64)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Where("source=?", "program").Delete(&CatalogRecord{}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err = db.Exec("UPDATE metadata SET value='2026-01-01T00:02:00Z' WHERE key='generated_at'"); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +116,10 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 	var stored Section
 	if err = tx.Where(`"jwId"=?`, 101).Take(&stored).Error; err != nil || *stored.StdCount != 20 {
 		t.Fatalf("reference did not rebuild newer database generation: %v", err)
+	}
+	var rows int64
+	if err = tx.Model(&CatalogRecord{}).Where("source=?", "program").Count(&rows).Error; err != nil || rows != 3 {
+		t.Fatalf("changed database receipt did not restore program rows: %d %v", rows, err)
 	}
 
 	// The next generation edits a section only. A conflicting profile receipt in
@@ -110,6 +137,40 @@ func TestPostgresReferenceCacheChecksRecordedGroups(t *testing.T) {
 	var count int64
 	if err = tx.Model(&Course{}).Where(`"jwId"=? AND "officialProfile" IS NOT NULL`, 201).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("profile receipt repair: %d %v", count, err)
+	}
+}
+
+func TestProgramReuseRequiresVerifiedTablesAndCounts(t *testing.T) {
+	source, metadata := relatedFixture(t, "")
+	inputs := snapshot.Fingerprints{programTree: "t", programPlans: "p", programModules: "m", programMemberships: "c"}
+	last := &academicReference{inputs: inputs, programs: &programReceipt{digest: "verified", studyPlans: 1, publicModules: 1}}
+	for table := range inputs {
+		changed := maps.Clone(inputs)
+		changed[table] = "changed"
+		if last.programsFor(changed) != nil {
+			t.Fatalf("accepted a change to %s", table)
+		}
+		delete(changed, table)
+		if last.programsFor(changed) != nil {
+			t.Fatalf("accepted missing %s", table)
+		}
+	}
+	if last.programsFor(nil) != nil {
+		t.Fatal("accepted unsupported SQLite fingerprints")
+	}
+	previous := last.programsFor(inputs)
+	catalog, err := loadRelatedCatalog(t.Context(), source, metadata, previous)
+	if err != nil || catalog.previousPrograms != last.programs || catalog.Programs != nil {
+		t.Fatalf("unchanged catalog parsed again: %v", err)
+	}
+	metadata[programPlans+"_count"] = "13"
+	if _, err = loadRelatedCatalog(t.Context(), source, metadata, previous); err == nil {
+		t.Fatal("accepted a mismatched plan count")
+	}
+	delete(metadata, programPlans+"_count")
+	catalog, err = loadRelatedCatalog(t.Context(), source, metadata, previous)
+	if err != nil || catalog.Programs != nil || catalog.previousPrograms != nil {
+		t.Fatalf("used a source without a declared count: %v", err)
 	}
 }
 
