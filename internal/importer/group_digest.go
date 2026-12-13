@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,13 +53,21 @@ func compareWire(a, b string) int {
 }
 
 func (d groupHash) add(lines []string) {
-	slices.SortFunc(lines, compareWire)
-	io.WriteString(d, "[")
-	for _, line := range lines {
-		io.WriteString(d, line)
-		io.WriteString(d, "\n")
+	// Native string sorting skips long shared JSON prefixes efficiently. Check
+	// JavaScript order before hashing, including mixed BMP and supplementary text.
+	slices.Sort(lines)
+	if !slices.IsSortedFunc(lines, compareWire) {
+		slices.SortFunc(lines, compareWire)
 	}
-	io.WriteString(d, "]")
+	// Batch short lines so the hash doesn't need a byte slice per string.
+	w := bufio.NewWriter(d)
+	w.WriteByte('[')
+	for _, line := range lines {
+		w.WriteString(line)
+		w.WriteByte('\n')
+	}
+	w.WriteByte(']')
+	w.Flush()
 }
 
 func addRows[T any](d groupHash, rows []T, line func(T) json.RawMessage) {
