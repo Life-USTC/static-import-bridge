@@ -313,6 +313,35 @@ func stringReference(ids map[string]int64, key *string, description string) (*in
 	return &id, nil
 }
 func UpsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences) (map[int64]int64, error) {
+	return upsertSections(tx, builds, refs, nil)
+}
+
+// A complete, unambiguous match lets PostgreSQL store the profile with the
+// very same course and semester IDs that the section write resolves. Partial
+// inputs still need the independent database checks and conflict accounting.
+func matchingSectionProfiles(sections []SectionBuild, profiles []OfficialProfile, semesters map[int64]int64) map[int64]*OfficialProfile {
+	if len(sections) == 0 || len(sections) != len(profiles) {
+		return nil
+	}
+	byID := make(map[int64]*OfficialProfile, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		if byID[p.JwID] != nil {
+			return nil
+		}
+		byID[p.JwID] = p
+	}
+	// ValidateMappedSections has already rejected duplicate section IDs.
+	for _, section := range sections {
+		p := byID[section.JwID]
+		if p == nil || p.CourseJwID != section.CourseJwID || p.SemesterJwID != section.SemesterJwID || semesters[section.SemesterJwID] == 0 {
+			return nil
+		}
+	}
+	return byID
+}
+
+func upsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences, profiles map[int64]*OfficialProfile) (map[int64]int64, error) {
 	rows := make([]Section, 0, len(builds))
 	for _, build := range builds {
 		row := build.Section
@@ -343,5 +372,28 @@ func UpsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences) 
 		}
 		rows = append(rows, row)
 	}
-	return upsertJWRows(tx, rows, "Section", []string{"code", "bizTypeId", "period", "requiredWeeks", "timesPerWeek", "stdCount", "limitCount", "selectedStdCount", "credits", "periodsPerWeek", "actualPeriods", "theoryPeriods", "practicePeriods", "experimentPeriods", "machinePeriods", "designPeriods", "testPeriods", "dateTimePlaceText", "scheduleState", "suggestScheduleWeekInfo", "remark", "scheduleRemark", "graduateAndPostgraduate", "catalogAdminClasses", "dateTimePlacePersonText", "suggestScheduleWeeks", "scheduleJsonParams", "courseId", "semesterId", "campusId", "examModeId", "openDepartmentId", "teachLanguageId", "roomTypeId"}, func(row Section) int64 { return row.JwID })
+	columns := []string{
+		"code", "bizTypeId", "period", "requiredWeeks", "timesPerWeek", "stdCount", "limitCount",
+		"selectedStdCount", "credits", "periodsPerWeek", "actualPeriods", "theoryPeriods", "practicePeriods",
+		"experimentPeriods", "machinePeriods", "designPeriods", "testPeriods", "dateTimePlaceText",
+		"scheduleState", "suggestScheduleWeekInfo", "remark", "scheduleRemark", "graduateAndPostgraduate",
+		"catalogAdminClasses", "dateTimePlacePersonText", "suggestScheduleWeeks", "scheduleJsonParams",
+		"courseId", "semesterId", "campusId", "examModeId", "openDepartmentId", "teachLanguageId", "roomTypeId",
+	}
+	if profiles == nil {
+		return upsertJWRows(tx, rows, "Section", columns, func(row Section) int64 { return row.JwID })
+	}
+	type profiledSection struct {
+		Section
+		Document string `gorm:"column:officialProfile;type:jsonb"`
+	}
+	batch := make([]profiledSection, len(rows))
+	for i, row := range rows {
+		doc, err := profiles[row.JwID].PayloadJSON()
+		if err != nil {
+			return nil, err
+		}
+		batch[i] = profiledSection{row, doc}
+	}
+	return upsertJWRows(tx, batch, "Section", append(columns, "officialProfile"), func(row profiledSection) int64 { return row.JwID })
 }

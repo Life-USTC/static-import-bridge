@@ -85,8 +85,47 @@ func TestPostgresSectionSnapshot(t *testing.T) {
 		if id == 0 {
 			t.Fatal("section ID missing")
 		}
-		if err = tx.Exec(`UPDATE "Section" SET "officialProfile"='{"preserve":true}'::jsonb WHERE id=?`, id).Error; err != nil {
-			return err
+		p := OfficialProfile{
+			CourseBuild: CourseBuild{JwID: 101}, CourseJwID: builds[0].CourseJwID,
+			SemesterJwID: 401, document: `{"preserve":true}`,
+		}
+		var before string
+		for _, step := range []struct {
+			name                                                string
+			profileChanged, semesterChanged, conflict, combined bool
+		}{
+			{"unmodified profiles", false, true, false, false},
+			{"profile only", true, false, false, false},
+			{"ambiguous profile", true, true, true, false},
+			{"same section and new profile", true, true, false, true},
+			{"repeat both", true, true, false, true},
+		} {
+			plan := academicPlan{Sections: []SectionBuild{builds[0]}, Profiles: CatalogProfiles{Sections: []OfficialProfile{p}}}
+			if step.conflict {
+				plan.Profiles.SectionIdentityConflicts = 1
+			}
+			changed := map[string]bool{semesterGroup(401): step.semesterChanged, officialProfilesGroup: step.profileChanged}
+			scope, err := plan.writeSections(tx, refs, Completeness{}, changed)
+			if err != nil {
+				return err
+			}
+			if scope.wroteProfiles != step.combined || step.semesterChanged && scope.ids[101] != id {
+				t.Fatalf("%s: unexpected write scope %+v", step.name, scope)
+			}
+			var row struct{ Position, Profile string }
+			if err := tx.Model(&Section{}).Select(`ctid::text AS position, COALESCE("officialProfile"->>'preserve','') AS profile`).Where("id = ?", id).Scan(&row).Error; err != nil {
+				return err
+			}
+			if !step.combined {
+				if row.Profile != "" {
+					t.Fatalf("%s: unexpected profile update", step.name)
+				}
+				continue
+			}
+			if row.Profile != "true" || before != "" && row.Position != before {
+				t.Fatalf("%s: profile or unchanged row position changed: %+v", step.name, row)
+			}
+			before = row.Position
 		}
 		var section Section
 		if err = tx.First(&section, "id = ?", id).Error; err != nil {

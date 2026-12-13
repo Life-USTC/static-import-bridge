@@ -35,6 +35,34 @@ func TestSectionFieldPrecedence(t *testing.T) {
 	}
 }
 
+func TestMatchingSectionProfiles(t *testing.T) {
+	a := OfficialProfile{CourseBuild: CourseBuild{JwID: 101}, CourseJwID: 20, SemesterJwID: 4}
+	b := OfficialProfile{CourseBuild: CourseBuild{JwID: 102}, CourseJwID: 21, SemesterJwID: 5}
+	sections := []SectionBuild{
+		{Section: Section{JwID: 101}, CourseJwID: 20, SemesterJwID: 4},
+		{Section: Section{JwID: 102}, CourseJwID: 21, SemesterJwID: 5},
+	}
+	profiles := []OfficialProfile{b, a}
+	semesters := map[int64]int64{4: 40, 5: 50}
+	byID := matchingSectionProfiles(sections, profiles, semesters)
+	if byID[101] != &profiles[1] || byID[102] != &profiles[0] {
+		t.Fatal("profile selection depended on input order")
+	}
+	wrongLesson, wrongCourse, wrongSemester := b, b, b
+	wrongLesson.JwID++
+	wrongCourse.CourseJwID++
+	wrongSemester.SemesterJwID++
+	for _, rows := range [][]OfficialProfile{nil, {a}, {a, a}, {a, b, b}, {a, wrongLesson}, {a, wrongCourse}, {a, wrongSemester}} {
+		if matchingSectionProfiles(sections, rows, semesters) != nil {
+			t.Fatal("incomplete or conflicting profile source bypassed database reconciliation")
+		}
+	}
+	semesters[5] = 0
+	if matchingSectionProfiles(sections, profiles, semesters) != nil {
+		t.Fatal("unresolved semester bypassed database reconciliation")
+	}
+}
+
 func TestWeekListPresenceAndOrder(t *testing.T) {
 	source, err := snapshot.OpenDatabase(academicFixture(t, `
  CREATE TABLE week_item(parent_store_id, value);
