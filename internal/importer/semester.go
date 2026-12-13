@@ -23,12 +23,18 @@ type Semester struct {
 }
 
 func (Semester) TableName() string { return "Semester" }
+
 func text(value any) string {
-	if value == nil {
+	switch v := value.(type) {
+	case nil:
 		return ""
+	case string:
+		return strings.TrimSpace(v)
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
 	}
-	return strings.TrimSpace(fmt.Sprint(value))
 }
+
 func integer(value any) (int64, bool) {
 	switch v := value.(type) {
 	case int64:

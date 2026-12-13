@@ -82,15 +82,28 @@ func (d *Database) Fields(ctx context.Context, table string) ([]string, error) {
 // Each streams one row at a time. No table-sized cache survives a phase.
 // Callbacks must not start another query on this single-connection database.
 func (d *Database) Each(ctx context.Context, table string, visit func(Row) error) error {
+	return d.each(ctx, table, nil, visit)
+}
+
+// EachBorrowed reuses the row map for the next scan. Visitors can keep
+// individual values but must not retain or modify the map.
+func (d *Database) EachBorrowed(ctx context.Context, table string, visit func(Row) error) error {
+	return d.each(ctx, table, make(Row), visit)
+}
+
+func (d *Database) each(ctx context.Context, table string, reuse Row, visit func(Row) error) error {
 	if !identifier.MatchString(table) {
 		return errors.New("invalid snapshot table")
 	}
-	return eachQuery(ctx, d.db.WithContext(ctx).Table(table), visit)
+	return scanQuery(ctx, d.db.WithContext(ctx).Table(table), reuse, visit)
 }
 
-// EachChildValue keeps ordered list elements without materializing an object
-// per item. A sparse table may contain parent rows but omit the value column.
-func (d *Database) EachChildValue(ctx context.Context, table string, visit func(parent, value any)) error {
+// EachChildValue streams a single field alongside its parent without keeping
+// a map for each child. Sparse tables can have parent rows but no value column.
+func (d *Database) EachChildValue(ctx context.Context, table, field string, visit func(parent, value any)) error {
+	if !identifier.MatchString(field) {
+		return errors.New("invalid snapshot field")
+	}
 	fields, err := d.Fields(ctx, table)
 	if err != nil {
 		return err
@@ -99,16 +112,21 @@ func (d *Database) EachChildValue(ctx context.Context, table string, visit func(
 		return nil
 	}
 	projection := "parent_store_id, NULL"
-	if slices.Contains(fields, "value") {
-		projection = "parent_store_id, value"
+	if slices.Contains(fields, field) {
+		projection = "parent_store_id, " + d.db.Statement.Quote(field)
 	}
-	rows, err := d.db.WithContext(ctx).Table(table).Select(projection).Rows()
+	// A covering index on the projected pair can reverse duplicate children.
+	// Follow the original table scan for both first-child and list semantics.
+	rows, err := d.db.WithContext(ctx).Table(d.db.Statement.Quote(table) + " NOT INDEXED").Select(projection).Rows()
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	var parent, value any
 	for rows.Next() {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 		if err = rows.Scan(&parent, &value); err != nil {
 			return err
 		}

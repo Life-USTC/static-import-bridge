@@ -1,11 +1,9 @@
 package importer
 
 import (
-	"database/sql"
-	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
-	"os"
-	"path/filepath"
 	"testing"
+
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
 
 func TestTeacherIdentityMerge(t *testing.T) {
@@ -19,6 +17,7 @@ func TestTeacherIdentityMerge(t *testing.T) {
 		{1, 202501, Teacher{JwID: 10, NameCN: "同名"}},
 		{2, 202501, Teacher{JwID: 20, NameCN: "同名"}},
 		{2, 202501, Teacher{JwID: 30, NameCN: "同名"}},
+		{2, 202501, Teacher{JwID: 30, NameCN: "同名"}}, // A repeated observation cannot repair an ambiguous name.
 	}
 	catalog := []CatalogTeacherOccurrence{
 		{1, 202401, "同名", &oldEnglish, nil},
@@ -61,20 +60,12 @@ func TestTeacherMetadataFrequencyAndCollation(t *testing.T) {
 }
 
 func TestTeacherSnapshotMapping(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fixture.sqlite")
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile("../../tests/fixtures/static-loader-snapshot.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = raw.Exec(string(fixture)); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-	source, err := snapshot.OpenDatabase(path)
+	source, err := snapshot.OpenDatabase(academicFixture(t, `
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_contactInfo ADD COLUMN email;
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_contactInfo ADD COLUMN telephone;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_contactInfo VALUES
+ (1,31,401,' first@example.test ',NULL),(2,31,401,'second@example.test','123');
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +77,9 @@ func TestTeacherSnapshotMapping(t *testing.T) {
 	teacher := plan.Teachers[0]
 	if teacher.JwID != 301 || teacher.NameCN != "Fixture teacher" || teacher.Code == nil || *teacher.Code != "FIXTURE-T" {
 		t.Fatalf("%+v", teacher)
+	}
+	if teacher.Email == nil || *teacher.Email != "first@example.test" || teacher.Telephone != nil {
+		t.Fatal("the first contact row must supply all contact fields")
 	}
 }
 

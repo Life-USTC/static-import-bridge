@@ -12,14 +12,20 @@ import (
 func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
 	original := strings.Repeat("课程介绍", 4096)
 	first := OfficialProfile{document: original}
-	scratch := first.compact(nil)
+	var compressor profileCompressor
+	compressor.compact(&first)
 	second := OfficialProfile{document: strings.Repeat("另一门课程", 2048)}
-	second.compact(scratch)
-	if first.document != "" || second.document != "" {
+	compressor.compact(&second)
+	if first.document != "" || second.document != "" || first.dictionary != second.dictionary {
 		t.Fatal("expected both large documents to be compressed")
 	}
 	if got, err := first.PayloadJSON(); err != nil || got != original {
 		t.Fatalf("scratch buffer reuse changed an earlier profile: %v", err)
+	}
+	missing := first
+	missing.dictionary = nil
+	if _, err := missing.PayloadJSON(); err == nil {
+		t.Fatal("accepted a compressed profile without its dictionary")
 	}
 	first.checksum ^= 1
 	if _, err := first.PayloadJSON(); err == nil {

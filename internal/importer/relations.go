@@ -56,25 +56,25 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 	if err != nil {
 		return nil, nil, err
 	}
-	types, err := groupedRows(ctx, source, assignmentTable+"_teacherLessonType")
+	types, err := firstChildValue(ctx, source, assignmentTable+"_teacherLessonType", "id", intPointer)
 	if err != nil {
 		return nil, nil, err
 	}
-	titles, err := groupedRows(ctx, source, assignmentTable+"_title")
+	titles, err := firstChildValue(ctx, source, assignmentTable+"_title", "id", intPointer)
 	if err != nil {
 		return nil, nil, err
 	}
-	weeks, err := groupedWeeks(ctx, source, assignmentTable+"_weekIndices")
+	weeks, err := groupedIntegers(ctx, source, assignmentTable+"_weekIndices", "value")
 	if err != nil {
 		return nil, nil, err
 	}
-	classes, err := groupedRows(ctx, source, lessonTable+"_adminclasses")
+	classes, err := groupedIntegers(ctx, source, lessonTable+"_adminclasses", "id")
 	if err != nil {
 		return nil, nil, err
 	}
-	result := []TeacherAssignmentBuild{}
+	result := make([]TeacherAssignmentBuild, 0, len(assignments))
 	pairs := []AdminClassSectionPair{}
-	err = source.Each(ctx, lessonTable, func(lesson snapshot.Row) error {
+	err = source.EachBorrowed(ctx, lessonTable, func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent || !imported[section] {
@@ -97,17 +97,23 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 			if indices == nil {
 				indices = []int64{}
 			}
-			result = append(result, TeacherAssignmentBuild{TeacherAssignment: TeacherAssignment{Role: optionalText(row["role"]), Period: floatPointer(row["period"]), WeekIndices: indices, WeekIndicesMsg: optionalText(row["weekIndicesMsg"])}, SectionJwID: section, TeacherJwID: teacher, LessonTypeJwID: intPointer(firstRow(types[store])["id"]), TitleJwID: intPointer(firstRow(titles[store])["id"]), Code: optionalText(row["code"]), NameCN: &name, DepartmentCode: optionalText(row["departmentCode"])})
+			result = append(result, TeacherAssignmentBuild{
+				TeacherAssignment: TeacherAssignment{
+					Role: optionalText(row["role"]), Period: floatPointer(row["period"]),
+					WeekIndices: indices, WeekIndicesMsg: optionalText(row["weekIndicesMsg"]),
+				},
+				SectionJwID: section, TeacherJwID: teacher, LessonTypeJwID: types[store], TitleJwID: titles[store],
+				Code: optionalText(row["code"]), NameCN: &name, DepartmentCode: optionalText(row["departmentCode"]),
+			})
 		}
-		for _, row := range classes[parent] {
-			if id, ok := integer(row["id"]); ok {
-				pairs = append(pairs, AdminClassSectionPair{id, section})
-			}
+		for _, id := range classes[parent] {
+			pairs = append(pairs, AdminClassSectionPair{id, section})
 		}
 		return nil
 	})
 	return result, pairs, err
 }
+
 func mapValues(ids map[int64]int64) []int64 {
 	result := make([]int64, 0, len(ids))
 	for _, id := range ids {

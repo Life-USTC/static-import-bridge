@@ -108,7 +108,7 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList_room VALUES(60,2,30);
 CREATE TABLE jw_ws_schedule_table_datum_result_lessonList(store_id,id);
 INSERT INTO jw_ws_schedule_table_datum_result_lessonList VALUES(1,100),(2,200);
 CREATE TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList(parent_store_id,name,personId,teacherId);
-INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList VALUES(1,'indirect',80,42),(1,'no slots',81,43),(2,'excluded',82,44);
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList VALUES(1,'indirect',80,42),(1,'no slots',81,43),(2,'excluded',82,44),(2,'missing but excluded',83,NULL),(1,'',84,NULL);
 CREATE TABLE jw_ws_schedule_table_datum_result_scheduleList(store_id,semester_id,lessonId,scheduleGroupId,roomId,weekday,teacherId,personId);
 INSERT INTO jw_ws_schedule_table_datum_result_scheduleList VALUES
  (41,'10',100,9,8,4,NULL,NULL),
@@ -140,6 +140,9 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList VALUES
 			wantPairs := []SectionTeacherPair{{100, 34}, {100, 33}, {100, 42}, {100, 43}}
 			if !slices.Equal(pairs, wantPairs) {
 				t.Fatalf("ordered pairs: %+v", pairs)
+			}
+			if _, _, err := LoadSchedules(t.Context(), source, map[int64]bool{200: true}); err == nil || err.Error() != "named assignment has no teacher identity" {
+				t.Fatalf("missing teacher in included lesson: %v", err)
 			}
 			var selected []int64
 			if err := source.EachScheduleIn(t.Context(), snapshot.ScheduleScan{Terms: []int64{2}}, func(row snapshot.Row) error {

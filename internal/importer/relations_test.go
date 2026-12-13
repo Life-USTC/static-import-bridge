@@ -5,10 +5,38 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 	"gorm.io/gorm"
 )
+
+func TestAssignmentChildValues(t *testing.T) {
+	source, err := snapshot.OpenDatabase(academicFixture(t, `
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_teacherLessonType ADD COLUMN id;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_teacherLessonType VALUES(1,31,401,10),(2,31,401,12);
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_title ADD COLUMN id;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_title VALUES(3,31,401,NULL),(4,31,401,5);
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_adminclasses ADD COLUMN id;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_adminclasses VALUES
+ (5,21,401,8),(6,21,401,'bad'),(7,21,401,9),(8,21,401,8),(9,NULL,401,10);
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	items, classes, err := LoadTeacherAssignments(t.Context(), source, map[int64]bool{101: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].LessonTypeJwID == nil || *items[0].LessonTypeJwID != 10 || items[0].TitleJwID != nil {
+		t.Fatalf("first lesson type and title: %+v", items)
+	}
+	if !slices.Equal(classes, []AdminClassSectionPair{{8, 101}, {9, 101}, {8, 101}}) {
+		t.Fatalf("admin class source order: %+v", classes)
+	}
+}
 
 func TestPostgresLargeJoinSet(t *testing.T) {
 	dsn := os.Getenv("BRIDGE_TEST_OWNER_DATABASE_URL")

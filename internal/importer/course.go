@@ -56,43 +56,48 @@ func SelectLatestCourses(occurrences []CourseOccurrence) ([]CourseBuild, error) 
 	}
 	return result, nil
 }
+
 func LoadCourses(ctx context.Context, source *snapshot.Database) ([]CourseBuild, map[int64]int64, error) {
 	const prefix = "catalog_teach_lesson_list_for_teach"
-	children := map[string]map[int64]snapshot.Row{}
-	for _, suffix := range []string{"course", "courseCategory", "classType", "courseClassify", "education", "courseGradation", "courseType"} {
-		rows := map[int64]snapshot.Row{}
-		err := source.Each(ctx, prefix+"_"+suffix, func(row snapshot.Row) error {
-			if parent, ok := integer(row["parent_store_id"]); ok {
-				if _, exists := rows[parent]; !exists {
-					rows[parent] = row
-				}
-			}
-			return nil
-		})
+	coursesByParent, err := firstChildRow(ctx, source, prefix+"_course", func(row snapshot.Row) CourseBuild {
+		id, ok := integer(row["id"])
+		if !ok {
+			return CourseBuild{}
+		}
+		return CourseBuild{JwID: id, Code: text(row["code"]), NameCN: text(row["cn"]), NameEN: optionalText(row["en"])}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	names := map[string]map[int64]*string{}
+	for _, suffix := range []string{"courseCategory", "classType", "courseClassify", "education", "courseGradation", "courseType"} {
+		rows, err := firstChildValue(ctx, source, prefix+"_"+suffix, "cn", optionalText)
 		if err != nil {
 			return nil, nil, err
 		}
-		children[suffix] = rows
+		names[suffix] = rows
 	}
-	occurrences := []CourseOccurrence{}
+	occurrences := make([]CourseOccurrence, 0, len(coursesByParent))
 	parents := map[int64]int64{}
-	err := source.Each(ctx, prefix, func(row snapshot.Row) error {
+	err = source.EachBorrowed(ctx, prefix, func(row snapshot.Row) error {
 		parent, ok := integer(row["store_id"])
 		if !ok {
 			return nil
 		}
-		course := children["course"][parent]
-		id, ok := integer(course["id"])
-		name := text(course["cn"])
-		if !ok || name == "" {
+		build := coursesByParent[parent]
+		if build.NameCN == "" {
 			return nil
 		}
-		lookup := func(suffix string) *string { return optionalText(children[suffix][parent]["cn"]) }
-		build := CourseBuild{JwID: id, Code: text(course["code"]), NameCN: name, NameEN: optionalText(course["en"]), Category: lookup("courseCategory"), ClassType: lookup("classType"), Classify: lookup("courseClassify"), Education: lookup("education"), Gradation: lookup("courseGradation"), Type: lookup("courseType")}
-		if old, exists := parents[parent]; exists && old != id {
+		build.Category = names["courseCategory"][parent]
+		build.ClassType = names["classType"][parent]
+		build.Classify = names["courseClassify"][parent]
+		build.Education = names["education"][parent]
+		build.Gradation = names["courseGradation"][parent]
+		build.Type = names["courseType"][parent]
+		if old, exists := parents[parent]; exists && old != build.JwID {
 			return fmt.Errorf("lesson parent %d has conflicting course identities", parent)
 		}
-		parents[parent] = id
+		parents[parent] = build.JwID
 		semester, _ := integer(row["semester_id"])
 		occurrences = append(occurrences, CourseOccurrence{semester, build})
 		return nil
