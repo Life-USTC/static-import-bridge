@@ -54,7 +54,8 @@ compression dictionary. The database and digests use the original JSON.
 When the two section catalogs match one to one, the importer combines
 each pair in primary source order before compression. Older schemas,
 missing partners, duplicate IDs and conflicting profiles use the full
-two-pass comparison and its original conflict rules.
+two-pass comparison and its original conflict rules. That comparison can
+reuse conversions from the same scan, but still checks every source row.
 After committing a new publication, the worker returns unused heap space
 to the operating system before waiting for the next delivery.
 

@@ -55,10 +55,13 @@ CREATE INDEX reverse_order ON catalog_teach_lesson_infos(id,code,courseId,semest
 			}
 			defer source.Close()
 			pairs, ok, err := pairedSectionProfiles(t.Context(), source)
-			if err != nil || ok != (change == "") || !ok && pairs != nil {
+			if err != nil || ok != (change == "") {
 				t.Fatalf("unexpected paired result (%d profiles, %v): %v", len(pairs), ok, err)
 			}
-			want, conflicts, err := readOfficialProfiles(t.Context(), source, sectionProfileTables, true)
+			if name == "duplicate primary" && (len(pairs) != 1 || pairs[0].JwID != 8) {
+				t.Fatal("fixture did not verify the first occurrence before encountering the duplicate")
+			}
+			want, conflicts, err := readOfficialProfiles(t.Context(), source, sectionProfileTables, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

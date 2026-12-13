@@ -7,8 +7,8 @@ import (
 )
 
 // EachSectionProfilePair streams the current primary table in store order
-// and looks up its companion by ID. False means the caller must discard the
-// partial result. The caller also verifies the pair's identities and rejects
+// and looks up its companion by ID. False means the caller must resolve
+// both full tables. The caller also verifies the pair's identities and rejects
 // repeated primary IDs before accepting the result. Both rows are borrowed.
 func (d *Database) EachSectionProfilePair(ctx context.Context, tables []string, visit func(Row, Row) error) (bool, error) {
 	if len(tables) != 2 {
