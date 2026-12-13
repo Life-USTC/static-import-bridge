@@ -458,13 +458,11 @@ func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][
 		}
 	}
 	if len(inserts) > 0 {
-		// GORM populates generated IDs on the inserted slice. Bind the new
-		// links directly instead of fetching and rematching every schedule.
-		if err := tx.CreateInBatches(&inserts, 1000).Error; err != nil {
+		if err := insertSchedules(tx, inserts); err != nil {
 			return err
 		}
 		for i := range inserts {
-			if inserts[i].ID == 0 {
+			if inserts[i].ID <= 0 {
 				return fmt.Errorf("schedule insert returned no ID")
 			}
 			newLinks[i].scheduleID = inserts[i].ID
@@ -497,17 +495,14 @@ func insertScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]
 			}
 			rows = append(rows, row)
 			if len(rows) == batchSize {
-				if err := tx.Create(&rows).Error; err != nil {
+				if err := insertLinkBatch(tx, rows); err != nil {
 					return err
 				}
 				rows = rows[:0]
 			}
 		}
 	}
-	if len(rows) > 0 {
-		return tx.Create(&rows).Error
-	}
-	return nil
+	return insertLinkBatch(tx, rows)
 }
 
 // Retained slots are reconciled by complete slot, including all of their old
