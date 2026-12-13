@@ -2,15 +2,15 @@ package importer
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
 	"io"
 	"strconv"
-	"strings"
-	"sync"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
+	"github.com/klauspost/compress/s2"
 )
 
 type OfficialProfile struct {
@@ -19,75 +19,51 @@ type OfficialProfile struct {
 	document                 string
 	compressed               []byte
 	documentSize             int
+	checksum                 uint32
 }
 type CatalogProfiles struct {
 	Courses, Sections                                 []OfficialProfile
 	CourseIdentityConflicts, SectionIdentityConflicts int
 }
 
-// Decompression is needed once per fallback merge, digest and database
-// write. Reuse the deflate window while keeping callers independent.
-type profileReader struct {
-	source bytes.Reader
-	reader io.ReadCloser
-	buffer [32 * 1024]byte
-}
-
-var profileReaders = sync.Pool{New: func() any { return &profileReader{} }}
-
+// Check the expected length before allocating the reconstructed document.
+// These blocks exist only in the in-memory plan. The database, digests and
+// rollback path always use the original JSON text.
 func (p OfficialProfile) PayloadJSON() (string, error) {
 	if p.compressed == nil {
 		return p.document, nil
 	}
-	r := profileReaders.Get().(*profileReader)
-	r.source.Reset(p.compressed)
-	var err error
-	if r.reader == nil {
-		r.reader, err = zlib.NewReader(&r.source)
-	} else {
-		err = r.reader.(zlib.Resetter).Reset(&r.source, nil)
-	}
-	if err != nil {
-		return "", err
-	}
-
-	// Restore into one allocation of the original size. Reading through EOF
-	// also verifies the zlib checksum before a write or digest can use it.
-	var doc strings.Builder
-	doc.Grow(p.documentSize)
-	_, err = io.CopyBuffer(&doc, r.reader, r.buffer[:])
-	closeErr := r.reader.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if doc.Len() != p.documentSize {
+	length, err := s2.DecodedLen(p.compressed)
+	if err != nil || length != p.documentSize {
 		return "", io.ErrUnexpectedEOF
 	}
-	r.source.Reset(nil)
-	profileReaders.Put(r)
-	return doc.String(), nil
+	body, err := s2.Decode(nil, p.compressed)
+	if err != nil {
+		return "", err
+	}
+	if crc32.ChecksumIEEE(body) != p.checksum {
+		return "", errors.New("corrupt profile document")
+	}
+	return string(body), nil
 }
 
-// A writer owns its compression window. Reset it between independent
-// documents instead of allocating a new window for each profile.
-func (p *OfficialProfile) compact(w *zlib.Writer) error {
-	if len(p.document) < 2048 {
-		return nil
+// Reuse the largest scratch buffer. Keep only the exact encoded length of
+// each document and leave small or incompressible records unmodified.
+func (p *OfficialProfile) compact(buf []byte) []byte {
+	if len(p.document) < 2048 || s2.MaxEncodedLen(len(p.document)) < 0 {
+		return buf
 	}
-	var out bytes.Buffer
-	w.Reset(&out)
-	if _, err := io.WriteString(w, p.document); err != nil {
-		return err
+	doc := []byte(p.document)
+	buf = s2.Encode(buf, doc)
+	if len(buf) < len(doc) {
+		p.compressed = bytes.Clone(buf)
+		p.documentSize = len(doc)
+		p.checksum = crc32.ChecksumIEEE(doc)
+		p.document = ""
 	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	p.compressed, p.documentSize, p.document = out.Bytes(), len(p.document), ""
-	return nil
+	return buf
 }
+
 func profileID(value any) (int64, bool) {
 	switch n := value.(type) {
 	case int64:
@@ -203,10 +179,7 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 }
 
 func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables []string, section bool) ([]OfficialProfile, int, error) {
-	writer, err := zlib.NewWriterLevel(io.Discard, zlib.BestSpeed)
-	if err != nil {
-		return nil, 0, err
-	}
+	var scratch []byte
 	combined := map[int64]OfficialProfile{}
 	order := []int64{}
 	owners, blockedKeys := map[string]int64{}, map[string]bool{}
@@ -278,9 +251,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 					return nil
 				}
 			}
-			if err := profile.compact(writer); err != nil {
-				return err
-			}
+			scratch = profile.compact(scratch)
 			pending = append(pending, *profile)
 			return nil
 		})

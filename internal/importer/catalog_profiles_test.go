@@ -9,6 +9,24 @@ import (
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
 
+func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
+	original := strings.Repeat("课程介绍", 4096)
+	first := OfficialProfile{document: original}
+	scratch := first.compact(nil)
+	second := OfficialProfile{document: strings.Repeat("另一门课程", 2048)}
+	second.compact(scratch)
+	if first.document != "" || second.document != "" {
+		t.Fatal("expected both large documents to be compressed")
+	}
+	if got, err := first.PayloadJSON(); err != nil || got != original {
+		t.Fatalf("scratch buffer reuse changed an earlier profile: %v", err)
+	}
+	first.checksum ^= 1
+	if _, err := first.PayloadJSON(); err == nil {
+		t.Fatal("accepted well-formed data with the wrong checksum")
+	}
+}
+
 func TestCatalogProfileIdentityAndSupplement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "profiles.sqlite")
 	raw, err := sql.Open("sqlite3", path)
