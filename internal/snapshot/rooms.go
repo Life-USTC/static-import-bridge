@@ -4,7 +4,33 @@ import (
 	"context"
 	"slices"
 	"strings"
+
+	"gorm.io/gorm"
 )
+
+// In current archives each child has the same store ID as its parent.
+// Prove uniqueness, matching integer affinity and alignment before using
+// SQLite's primary-key lookup instead of grouping the entire child table.
+func alignedRoomChildren(db *gorm.DB, table string) (bool, error) {
+	var keys []struct {
+		Name, Type string
+		PK         int
+	}
+	err := db.Table("pragma_table_xinfo(?)", table).Select("name, type, pk").
+		Where("pk > 0 OR name = 'parent_store_id'").Order("pk DESC").Find(&keys).Error
+	if err != nil {
+		return false, err
+	}
+	if len(keys) != 2 || keys[0].Name != "store_id" || keys[1].Name != "parent_store_id" || keys[1].PK != 0 ||
+		!strings.EqualFold(keys[0].Type, "INTEGER") || !strings.EqualFold(keys[1].Type, "INTEGER") {
+		return false, nil
+	}
+	var mismatch []int
+	err = db.Table(table).Select("1").
+		Where("store_id IS NOT parent_store_id OR typeof(parent_store_id) <> 'integer'").
+		Limit(1).Find(&mismatch).Error
+	return len(mismatch) == 0, err
+}
 
 // EachRoom joins store IDs inside their normalized semester. The same room
 // metadata can occur for every lecture in a semester. Collapse only complete,
@@ -38,6 +64,16 @@ func (d *Database) EachRoom(ctx context.Context, visit func(int64, Row, Row, Row
 			}
 		}
 		if part.parent == "" {
+			continue
+		}
+		aligned, err := alignedRoomChildren(db, part.table)
+		if err != nil {
+			return err
+		}
+		if aligned {
+			query = query.Joins("LEFT JOIN " + part.table + " AS " + part.alias +
+				" ON " + part.alias + ".store_id=" + part.parent + ".store_id" +
+				" AND COALESCE(CAST(" + part.alias + ".semester_id AS INTEGER), 0)=" + semester)
 			continue
 		}
 		// SQLite's single MIN aggregate selects the remaining columns from the
