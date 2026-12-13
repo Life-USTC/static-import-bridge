@@ -44,6 +44,7 @@ export async function writeSchedules(
   roomMap: Map<number, number>,
   teacherMap: Map<number, number>,
   sectionDbIds: number[],
+  startsEmpty: boolean,
 ): Promise<void> {
   const scope = new Set(sectionDbIds);
   const resolved: ResolvedSchedule[] = [];
@@ -102,9 +103,11 @@ export async function writeSchedules(
     });
   }
 
-  const existingRows = await tx.schedule.findMany({
-    where: { sectionId: { in: sectionDbIds } },
-  });
+  const existingRows = startsEmpty
+    ? []
+    : await tx.schedule.findMany({
+        where: { sectionId: { in: sectionDbIds } },
+      });
 
   const existingByKey = new Map<string, (typeof existingRows)[number]>();
   const staleIds: number[] = [];

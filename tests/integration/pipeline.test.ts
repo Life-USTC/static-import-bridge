@@ -183,13 +183,20 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       const deadline = Date.now() + 120000;
       for (;;) {
         const wait = await pool.query(
-          "SELECT 1 FROM pg_stat_activity WHERE usename='life_ustc_importer' AND wait_event_type='Lock'",
+          "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND usename='life_ustc_importer' AND wait_event_type='Lock'",
         );
         if (wait.rowCount) break;
         if (Date.now() > deadline || worker.exitCode !== null)
           throw Error("worker did not reach locked transaction");
         await Bun.sleep(100);
       }
+      // A second writer cannot acquire the lease while this transaction
+      // waits for Section. The retry below must acquire it after rollback.
+      await expect(
+        pool.query(
+          'INSERT INTO "StaticImportLease" (id) VALUES (1) ON CONFLICT DO NOTHING',
+        ),
+      ).rejects.toMatchObject({ code: "55P03" });
       worker.kill("SIGKILL");
       await worker.exited;
     } finally {
@@ -257,7 +264,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     const readScheduleLinks = () =>
       pool.query(`
         SELECT s.id, s.periods, p."B" AS teacher, p.periods AS participation
-        FROM "Schedule" s JOIN "_ScheduleTeachers" p ON p."A"=s.id
+        FROM "Schedule" s LEFT JOIN "_ScheduleTeachers" p ON p."A"=s.id
         ORDER BY s.date
       `);
     const original = (await readScheduleLinks()).rows;
@@ -271,6 +278,19 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     await pool.query('UPDATE "_ScheduleTeachers" SET periods=99 WHERE "A"=$1', [
       original[0].id,
     ]);
+    // Seed a stale slot in a later batch whose other sections have no
+    // schedules. The next import must remove it and preserve the active IDs.
+    const stale = await pool.query(`
+      WITH extra AS (
+        INSERT INTO "ScheduleGroup" ("jwId", no, "limitCount", "stdCount", "actualPeriods", "isDefault", "sectionId")
+        SELECT 99999, 1, 30, 20, 32, true, id FROM "Section" WHERE "jwId"=8999
+        RETURNING id, "sectionId"
+      )
+      INSERT INTO "Schedule" (periods, weekday, "startTime", "endTime", "weekIndex",
+                              "startUnit", "endUnit", "sectionId", "scheduleGroupId")
+      SELECT 2, 1, 750, 925, 1, 1, 2, "sectionId", id FROM extra
+    `);
+    expect(stale.rowCount).toBe(1);
     for (const day of [2, 3, 4]) {
       ({ compressed, manifest } = await generation(day));
       const id = "pipeline-generation-" + day;
