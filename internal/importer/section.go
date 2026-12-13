@@ -372,28 +372,8 @@ func upsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences, 
 		}
 		rows = append(rows, row)
 	}
-	columns := []string{
-		"code", "bizTypeId", "period", "requiredWeeks", "timesPerWeek", "stdCount", "limitCount",
-		"selectedStdCount", "credits", "periodsPerWeek", "actualPeriods", "theoryPeriods", "practicePeriods",
-		"experimentPeriods", "machinePeriods", "designPeriods", "testPeriods", "dateTimePlaceText",
-		"scheduleState", "suggestScheduleWeekInfo", "remark", "scheduleRemark", "graduateAndPostgraduate",
-		"catalogAdminClasses", "dateTimePlacePersonText", "suggestScheduleWeeks", "scheduleJsonParams",
-		"courseId", "semesterId", "campusId", "examModeId", "openDepartmentId", "teachLanguageId", "roomTypeId",
-	}
 	if profiles == nil {
-		return upsertJWRows(tx, rows, "Section", columns, func(row Section) int64 { return row.JwID })
+		return upsertJWRows(tx, rows, "Section", sectionUpdateNames, func(row Section) int64 { return row.JwID })
 	}
-	type profiledSection struct {
-		Section
-		Document string `gorm:"column:officialProfile;type:jsonb"`
-	}
-	batch := make([]profiledSection, len(rows))
-	for i, row := range rows {
-		doc, err := profiles[row.JwID].PayloadJSON()
-		if err != nil {
-			return nil, err
-		}
-		batch[i] = profiledSection{row, doc}
-	}
-	return upsertJWRows(tx, batch, "Section", append(columns, "officialProfile"), func(row profiledSection) int64 { return row.JwID })
+	return upsertProfiledSections(tx, rows, profiles)
 }

@@ -34,21 +34,29 @@ func (p OfficialProfile) PayloadJSON() (string, error) {
 	if p.compressed == nil {
 		return p.document, nil
 	}
+	data, err := p.payloadBytes()
+	return string(data), err
+}
+
+func (p OfficialProfile) payloadBytes() ([]byte, error) {
+	if p.compressed == nil {
+		return []byte(p.document), nil
+	}
 	if p.dictionary == nil {
-		return "", errors.New("missing profile dictionary")
+		return nil, errors.New("missing profile dictionary")
 	}
 	length, err := s2.DecodedLen(p.compressed)
 	if err != nil || length != p.documentSize {
-		return "", io.ErrUnexpectedEOF
+		return nil, io.ErrUnexpectedEOF
 	}
 	body, err := p.dictionary.Decode(nil, p.compressed)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if crc32.ChecksumIEEE(body) != p.checksum {
-		return "", errors.New("corrupt profile document")
+		return nil, errors.New("corrupt profile document")
 	}
-	return string(body), nil
+	return body, nil
 }
 
 // Documents within one source table repeat many of the same fields. Seed

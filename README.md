@@ -78,6 +78,11 @@ identical and the locked database still has that generation and clock.
 Missing history tables, partial snapshots or a competing import restore full
 validation. The cache never retains activity details or raw observations.
 
+When every section has an unambiguous official profile, the importer binds
+up to 250 sections and their documents by column. It resolves returned IDs
+by school ID and looks up the batch when unchanged rows were skipped.
+Partial or conflicting profile sets still use independent reconciliation.
+
 The worker reconciles schedules in batches of up to 500 sections. It inserts
 up to 1,000 new slots at a time, then uses their returned IDs to write up
 to 1,500 teacher links per insert. Existing slots keep their IDs and have
