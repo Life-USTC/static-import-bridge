@@ -1,13 +1,91 @@
 package importer
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
+
+func TestPairedSectionProfiles(t *testing.T) {
+	const seed = `
+CREATE TABLE catalog_teach_lesson_infos(store_id INTEGER PRIMARY KEY, id, code, courseId, semester_id, payload_json);
+CREATE TABLE jw_catalog_lesson_infos(id INTEGER PRIMARY KEY, code, courseId, semester_id, payload_json);
+INSERT INTO catalog_teach_lesson_infos VALUES
+ (1,8,'B',4,'7','{"id":8,"code":"B","courseId":4,"name":{"cn":"主","en":""}}'),
+ (2,2,'A',3,'8','{"id":2,"code":"A","courseId":3}');
+INSERT INTO jw_catalog_lesson_infos VALUES
+ (2,'A',3,8,'{"id":2,"code":"A","courseId":3,"list":[2]}'),
+ (8,'B',4,7,'{"id":8,"code":"B","courseId":4,"name":{"en":"extra"},"list":[8]}');
+CREATE INDEX reverse_order ON catalog_teach_lesson_infos(id,code,courseId,semester_id,payload_json);`
+	for name, change := range map[string]string{
+		"complete":        "",
+		"missing partner": `UPDATE jw_catalog_lesson_infos SET id=4 WHERE id=2`,
+		"extra fallback":  `INSERT INTO jw_catalog_lesson_infos VALUES(9,'Z',6,9,'{"id":9,"code":"Z","courseId":6}')`,
+		"duplicate primary": `UPDATE catalog_teach_lesson_infos SET id=8, code='B', courseId=4, semester_id=7,
+			payload_json='{"id":8,"code":"B","courseId":4}' WHERE id=2`,
+		"malformed payload": `UPDATE jw_catalog_lesson_infos SET payload_json='{' WHERE id=2`,
+		"course conflict":   `UPDATE jw_catalog_lesson_infos SET courseId=6, payload_json='{"id":2,"code":"A","courseId":6}' WHERE id=2`,
+		"semester conflict": `UPDATE jw_catalog_lesson_infos SET semester_id=5 WHERE id=2`,
+		"legacy key": `ALTER TABLE jw_catalog_lesson_infos RENAME TO old;
+			CREATE TABLE jw_catalog_lesson_infos AS SELECT * FROM old;`,
+		"descending key": `ALTER TABLE catalog_teach_lesson_infos RENAME TO old;
+			CREATE TABLE catalog_teach_lesson_infos(store_id INTEGER PRIMARY KEY DESC, id, code, courseId, semester_id, payload_json);
+			INSERT INTO catalog_teach_lesson_infos SELECT 10-store_id, id, code, courseId, semester_id, payload_json FROM old ORDER BY store_id;`,
+		"missing field": `ALTER TABLE jw_catalog_lesson_infos RENAME COLUMN courseId TO unused`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "paired.sqlite")
+			db, err := sql.Open("sqlite3", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(seed + change); err != nil {
+				t.Fatal(err)
+			}
+			source, err := snapshot.OpenDatabase(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer source.Close()
+			pairs, ok, err := pairedSectionProfiles(t.Context(), source)
+			if err != nil || ok != (change == "") || !ok && pairs != nil {
+				t.Fatalf("unexpected paired result (%d profiles, %v): %v", len(pairs), ok, err)
+			}
+			want, conflicts, err := readOfficialProfiles(t.Context(), source, sectionProfileTables, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadCatalogProfiles(t.Context(), source)
+			if err != nil || !reflect.DeepEqual(got.Sections, want) || got.SectionIdentityConflicts != conflicts {
+				t.Fatalf("streamed result changed the two-pass profiles or conflict count: %v", err)
+			}
+			if ok {
+				if len(pairs) != 2 || pairs[0].JwID != 8 || pairs[1].JwID != 2 ||
+					!strings.Contains(pairs[0].document, `"name":{"en":"extra","cn":"主"}`) {
+					t.Fatal("changed primary order or lost a nested supplement")
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				visits := 0
+				_, err := source.EachSectionProfilePair(ctx, sectionProfileTables, func(_, _ snapshot.Row) error {
+					visits++
+					cancel()
+					return nil
+				})
+				if !errors.Is(err, context.Canceled) || visits != 1 {
+					t.Fatalf("canceled pair scan visited %d rows: %v", visits, err)
+				}
+			}
+		})
+	}
+}
 
 func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
 	original := strings.Repeat("课程介绍", 4096)

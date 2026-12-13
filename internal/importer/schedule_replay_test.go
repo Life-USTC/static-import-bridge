@@ -52,6 +52,8 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 				Teachers: []TeacherParticipation{{TeacherJwID: 39003, Periods: &period}, {TeacherJwID: 39004}},
 			}
 		}
+		// Put the insert boundary between two teachers of the same slot.
+		builds[700].Teachers = builds[700].Teachers[:1]
 		write := func(db *gorm.DB, rows []ScheduleBuild) error {
 			return WriteSchedules(db, rows, sections, groups, nil, teachers, []int64{section.ID})
 		}
@@ -142,12 +144,28 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 			}
 		}
 
-		// A missing reference in a newly inserted slot cannot leave an orphan.
-		place := "invalid"
-		bad := ScheduleBuild{Schedule: Schedule{CustomPlace: &place}, SectionJwID: section.JwID, GroupJwID: 39005, Teachers: []TeacherParticipation{{TeacherJwID: 999999}}}
-		err = tx.Transaction(func(inner *gorm.DB) error { return write(inner, append(builds, bad)) })
-		if err == nil {
-			t.Fatal("unknown teacher accepted")
+		// Fail after a batch of fresh links has reached PostgreSQL. Rolling
+		// back must restore even the old slots removed by the replacement.
+		replacement := make([]ScheduleBuild, len(builds))
+		for i, slot := range builds {
+			place := fmt.Sprintf("replacement-%04d", i)
+			slot.CustomPlace = &place
+			slot.Teachers = []TeacherParticipation{{TeacherJwID: 39003}, {TeacherJwID: 39004}}
+			replacement[i] = slot
+		}
+		replacement[len(replacement)-1].Teachers[1].TeacherJwID = 999999
+		var written int64
+		err = tx.Transaction(func(inner *gorm.DB) error {
+			failure := write(inner, replacement)
+			if err := inner.Table(`"_ScheduleTeachers" AS t`).Joins(`JOIN "Schedule" AS s ON s.id=t."A"`).
+				Where(`s."sectionId" = ? AND s."customPlace" LIKE 'replacement-%'`, section.ID).
+				Count(&written).Error; err != nil {
+				return err
+			}
+			return failure
+		})
+		if err == nil || written == 0 {
+			t.Fatalf("expected a missing teacher after a completed insert, wrote %d links: %v", written, err)
 		}
 		var count int64
 		if err := tx.Model(&Schedule{}).Where(`"sectionId" = ?`, section.ID).Count(&count).Error; err != nil {

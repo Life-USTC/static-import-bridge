@@ -51,6 +51,10 @@ room for SQLite, native allocations and file caching. An explicit
 
 During an import, course and section profiles each share a temporary
 compression dictionary. The database and digests use the original JSON.
+When the two section catalogs match one to one, the importer combines
+each pair in primary source order before compression. Older schemas,
+missing partners, duplicate IDs and conflicting profiles use the full
+two-pass comparison and its original conflict rules.
 After committing a new publication, the worker returns unused heap space
 to the operating system before waiting for the next delivery.
 
@@ -66,10 +70,12 @@ unavailable the importer can rebuild the plan. For study plans it retains
 only two counts and a digest. The worker verifies each published row count
 and rechecks the digest under the import lock before skipping those documents.
 
-The worker reconciles schedules in batches of up to 500 sections.
-The shortcut for a fresh target checks for
-any schedule inside the same locked transaction as the writes. A partially
-populated target always uses reconciliation.
+The worker reconciles schedules in batches of up to 500 sections. It inserts
+up to 1,000 new slots at a time, then uses their returned IDs to write up
+to 1,500 teacher links per insert. Existing slots keep their IDs and have
+their complete teacher lists checked for additions, updates and removals.
+The fresh-target check runs in the same locked transaction as the writes.
+A partially populated target always uses reconciliation.
 
 ## Local validation
 
