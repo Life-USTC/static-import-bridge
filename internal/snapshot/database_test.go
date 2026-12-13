@@ -10,6 +10,57 @@ import (
 	"testing"
 )
 
+func TestBorrowedRowAndChildScans(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "children.sqlite")
+	raw, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`
+CREATE TABLE "group"(parent_store_id INTEGER, "select" TEXT);
+INSERT INTO "group" VALUES(1,'first'),(1,NULL),(1,'last');
+CREATE INDEX by_child ON "group"(parent_store_id, "select" DESC);
+`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	db, err := OpenDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scans := map[string]func(context.Context, func(any)) error{
+		"borrowed": func(ctx context.Context, visit func(any)) error {
+			return db.EachBorrowed(ctx, "group", func(r Row) error {
+				visit(r["select"])
+				return nil
+			})
+		},
+		"child": func(ctx context.Context, visit func(any)) error {
+			return db.EachChildValue(ctx, "group", "select", func(_, v any) { visit(v) })
+		},
+	}
+	for name, scan := range scans {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			visited := 0
+			err := scan(ctx, func(any) {
+				visited++
+				cancel()
+			})
+			if !errors.Is(err, context.Canceled) || visited != 1 {
+				t.Fatalf("canceled after %d rows: %v", visited, err)
+			}
+			var values []any
+			err = scan(t.Context(), func(value any) { values = append(values, value) })
+			if err != nil || !slices.Equal(values, []any{"first", nil, "last"}) {
+				t.Fatalf("scan after cancellation: %v, %v", values, err)
+			}
+		})
+	}
+}
+
 func TestReadOnlyStreamingFixture(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot with space.sqlite")
 	raw, err := sql.Open("sqlite3", path)

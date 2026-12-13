@@ -183,7 +183,26 @@ const scheduleBatchSections = 500
 // used by calendar UIDs. Callers must not retain the borrowed rows.
 func readSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool, scan snapshot.ScheduleScan, visit func(int64, []ScheduleBuild) error) ([]ScheduleBuild, []SectionTeacherPair, error) {
 	const lessonTable = "jw_ws_schedule_table_datum_result_lessonList"
-	assignments, err := groupedRows(ctx, source, lessonTable+"_teacherAssignmentList")
+	// The digest and reconciliation passes need only teacher identity. A
+	// named assignment with no ID is an error only for an imported lesson.
+	type assignedTeacher struct {
+		teacher, person       int64
+		hasTeacher, hasPerson bool
+	}
+	assignments := map[int64][]assignedTeacher{}
+	err := source.EachBorrowed(ctx, lessonTable+"_teacherAssignmentList", func(row snapshot.Row) error {
+		parent, ok := integer(row["parent_store_id"])
+		if !ok {
+			return nil
+		}
+		teacher, hasTeacher := integer(row["teacherId"])
+		if !hasTeacher && text(row["name"]) == "" {
+			return nil
+		}
+		person, hasPerson := integer(row["personId"])
+		assignments[parent] = append(assignments[parent], assignedTeacher{teacher, person, hasTeacher, hasPerson})
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -200,7 +219,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 	}
 	var totalLessons, importedLessons int64
 	var assignmentPairs []SectionTeacherPair
-	err = source.Each(ctx, lessonTable, func(lesson snapshot.Row) error {
+	err = source.EachBorrowed(ctx, lessonTable, func(lesson snapshot.Row) error {
 		totalLessons++
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
@@ -209,18 +228,15 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 		}
 		importedLessons++
 		for _, row := range assignments[parent] {
-			teacher, hasTeacher := integer(row["teacherId"])
-			if text(row["name"]) != "" && !hasTeacher {
+			if !row.hasTeacher {
 				return fmt.Errorf("named assignment has no teacher identity")
 			}
-			if hasTeacher {
-				assignmentPairs = append(assignmentPairs, SectionTeacherPair{section, teacher})
-			}
-			person, hasPerson := integer(row["personId"])
-			if !hasTeacher || !hasPerson {
+			teacher := row.teacher
+			assignmentPairs = append(assignmentPairs, SectionTeacherPair{section, teacher})
+			if !row.hasPerson {
 				continue
 			}
-			key := personKey{section, person}
+			key := personKey{section, row.person}
 			if old, exists := people[key]; exists && old != teacher {
 				return fmt.Errorf("person maps to multiple teachers in section %d", section)
 			}

@@ -21,10 +21,11 @@ type ScheduleGroup struct {
 }
 
 func (ScheduleGroup) TableName() string { return "ScheduleGroup" }
+
 func LoadScheduleGroups(ctx context.Context, source *snapshot.Database, imported map[int64]bool) ([]ScheduleGroup, error) {
-	result := []ScheduleGroup{}
+	result := make([]ScheduleGroup, 0, len(imported))
 	seen := map[int64]bool{}
-	err := source.Each(ctx, "jw_ws_schedule_table_datum_result_scheduleGroupList", func(row snapshot.Row) error {
+	err := source.EachBorrowed(ctx, "jw_ws_schedule_table_datum_result_scheduleGroupList", func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
 		if !ok || !imported[section] {
 			return nil
@@ -50,6 +51,7 @@ func LoadScheduleGroups(ctx context.Context, source *snapshot.Database, imported
 	})
 	return result, err
 }
+
 func UpsertScheduleGroups(tx *gorm.DB, builds []ScheduleGroup, sections map[int64]int64) (map[int64]int64, error) {
 	rows := append([]ScheduleGroup(nil), builds...)
 	for i := range rows {

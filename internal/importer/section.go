@@ -88,20 +88,43 @@ func floatPointer(value any) *float64 {
 	}
 	return &n
 }
-func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, people []snapshot.Row, children map[string][]snapshot.Row) (*SectionBuild, error) {
+
+type sectionCatalog struct {
+	course                         int64
+	classes                        []snapshot.Row
+	people                         []string
+	examMode, department, language *string
+}
+
+type sectionPeriods struct {
+	weeks, timesPerWeek                                                 *int64
+	perWeek, total, theory, practice, experiment, machine, design, test *float64
+}
+
+func mapRequiredPeriods(row snapshot.Row) sectionPeriods {
+	return sectionPeriods{
+		weeks: intPointer(row["weeks"]), timesPerWeek: intPointer(row["timesPerWeek"]),
+		perWeek: floatPointer(row["periodsPerWeek"]), total: floatPointer(row["total"]),
+		theory: floatPointer(row["theory"]), practice: floatPointer(row["practice"]),
+		experiment: floatPointer(row["experiment"]), machine: floatPointer(row["machine"]),
+		design: floatPointer(row["design"]), test: floatPointer(row["test"]),
+	}
+}
+
+func mapSection(lesson, schedule snapshot.Row, required sectionPeriods, weeks []int64, params []snapshot.Row, catalog sectionCatalog) (*SectionBuild, error) {
 	id, ok := integer(lesson["id"])
 	code := text(lesson["code"])
-	course, hasCourse := integer(firstRow(children["course"])["id"])
+
 	semester, hasSemester := integer(lesson["semester_id"])
-	if !ok || code == "" || !hasCourse || !hasSemester {
+	if !ok || code == "" || !hasSemester {
 		return nil, nil
 	}
 	row := Section{JwID: id, Code: code, CatalogAdminClasses: []CatalogClassName{}}
 	row.BizTypeId = intPointer(schedule["bizTypeId"])
 	row.Credits = floatPointer(lesson["credits"])
 	row.Period = intPointer(lesson["period"])
-	row.RequiredWeeks = intPointer(required["weeks"])
-	for _, class := range children["adminClasses"] {
+	row.RequiredWeeks = required.weeks
+	for _, class := range catalog.classes {
 		name := text(class["cn"])
 		if name == "" {
 			return nil, fmt.Errorf("catalog class for section %d has no name", id)
@@ -110,9 +133,9 @@ func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, 
 	}
 	row.PeriodsPerWeek = floatPointer(lesson["periodsPerWeek"])
 	if row.PeriodsPerWeek == nil {
-		row.PeriodsPerWeek = floatPointer(required["periodsPerWeek"])
+		row.PeriodsPerWeek = required.perWeek
 	}
-	row.TimesPerWeek = intPointer(required["timesPerWeek"])
+	row.TimesPerWeek = required.timesPerWeek
 	counts := lesson
 	if schedule != nil {
 		counts = schedule
@@ -121,17 +144,17 @@ func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, 
 	row.LimitCount = intPointer(counts["limitCount"])
 	row.GraduateAndPostgraduate = boolean(lesson["graduateAndPostgraduate"])
 	row.DateTimePlaceText = optionalText(lesson["dateTimePlaceText"])
-	if people != nil {
+	if catalog.people != nil {
 		row.DateTimePlacePersonText = []string{}
-		for _, person := range people {
-			if value := text(person["cn"]); value != "" {
+		for _, value := range catalog.people {
+			if value != "" {
 				row.DateTimePlacePersonText = append(row.DateTimePlacePersonText, value)
 			}
 		}
 	}
 	row.ActualPeriods = floatPointer(schedule["actualPeriods"])
 	if row.ActualPeriods == nil {
-		row.ActualPeriods = floatPointer(required["total"])
+		row.ActualPeriods = required.total
 	}
 	if row.ActualPeriods == nil {
 		if n := intPointer(lesson["period"]); n != nil {
@@ -139,12 +162,12 @@ func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, 
 			row.ActualPeriods = &value
 		}
 	}
-	row.TheoryPeriods = floatPointer(required["theory"])
-	row.PracticePeriods = floatPointer(required["practice"])
-	row.ExperimentPeriods = floatPointer(required["experiment"])
-	row.MachinePeriods = floatPointer(required["machine"])
-	row.DesignPeriods = floatPointer(required["design"])
-	row.TestPeriods = floatPointer(required["test"])
+	row.TheoryPeriods = required.theory
+	row.PracticePeriods = required.practice
+	row.ExperimentPeriods = required.experiment
+	row.MachinePeriods = required.machine
+	row.DesignPeriods = required.design
+	row.TestPeriods = required.test
 	row.ScheduleState = optionalText(schedule["scheduleState"])
 	row.SuggestScheduleWeeks = weeks
 	row.SuggestScheduleWeekInfo = optionalText(schedule["suggestScheduleWeekInfo"])
@@ -154,43 +177,13 @@ func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, 
 	row.SelectedStdCount = intPointer(schedule["selectedStdCount"])
 	row.Remark = optionalText(schedule["remark"])
 	row.ScheduleRemark = optionalText(schedule["scheduleRemark"])
-	return &SectionBuild{Section: row, CourseJwID: course, SemesterJwID: semester, CampusJwID: intPointer(schedule["campusId"]), RoomTypeJwID: intPointer(schedule["roomTypeId"]), ExamModeName: optionalText(firstRow(children["examMode"])["cn"]), OpenDepartmentCode: optionalText(firstRow(children["openDepartment"])["code"]), TeachLanguageName: optionalText(firstRow(children["teachLang"])["cn"])}, nil
-}
-func firstRow(rows []snapshot.Row) snapshot.Row {
-	if len(rows) == 0 {
-		return nil
-	}
-	return rows[0]
+	return &SectionBuild{
+		Section: row, CourseJwID: catalog.course, SemesterJwID: semester,
+		CampusJwID: intPointer(schedule["campusId"]), RoomTypeJwID: intPointer(schedule["roomTypeId"]),
+		ExamModeName: catalog.examMode, OpenDepartmentCode: catalog.department, TeachLanguageName: catalog.language,
+	}, nil
 }
 
-// Preserve missing lists as nil and present lists with no valid entries as
-// empty arrays. Keep source order and repeated week indices.
-func groupedWeeks(ctx context.Context, source *snapshot.Database, table string) (map[int64][]int64, error) {
-	groups := map[int64][]int64{}
-	err := source.EachChildValue(ctx, table, func(key, value any) {
-		parent, ok := integer(key)
-		if !ok {
-			return
-		}
-		if week, ok := integer(value); ok {
-			groups[parent] = append(groups[parent], week)
-		} else if groups[parent] == nil {
-			groups[parent] = []int64{}
-		}
-	})
-	return groups, err
-}
-
-func groupedRows(ctx context.Context, source *snapshot.Database, table string) (map[int64][]snapshot.Row, error) {
-	rows := map[int64][]snapshot.Row{}
-	err := source.Each(ctx, table, func(row snapshot.Row) error {
-		if parent, ok := integer(row["parent_store_id"]); ok {
-			rows[parent] = append(rows[parent], row)
-		}
-		return nil
-	})
-	return rows, err
-}
 func LoadSections(ctx context.Context, source *snapshot.Database, minSemester int64, parentCourses map[int64]int64, teacherIDs map[TeacherNameKey]int64) ([]SectionBuild, []SectionTeacherPair, error) {
 	const jw = "jw_ws_schedule_table_datum_result_lessonList"
 	const catalog = "catalog_teach_lesson_list_for_teach"
@@ -203,34 +196,52 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 	}); err != nil {
 		return nil, nil, err
 	}
-	weeks, err := groupedWeeks(ctx, source, jw+"_suggestScheduleWeeks")
+	weeks, err := groupedIntegers(ctx, source, jw+"_suggestScheduleWeeks", "value")
 	if err != nil {
 		return nil, nil, err
 	}
-	groups := map[string]map[int64][]snapshot.Row{}
-	for _, suffix := range []string{"requiredPeriodInfo", "scheduleJsonParams"} {
-		rows, err := groupedRows(ctx, source, jw+"_"+suffix)
-		if err != nil {
-			return nil, nil, err
-		}
-		groups[suffix] = rows
+	required, err := firstChildRow(ctx, source, jw+"_requiredPeriodInfo", mapRequiredPeriods)
+	if err != nil {
+		return nil, nil, err
 	}
-	for _, suffix := range []string{"course", "openDepartment", "examMode", "teachLang", "dateTimePlacePersonText", "adminClasses", "teacherAssignmentList"} {
-		rows, err := groupedRows(ctx, source, catalog+"_"+suffix)
-		if err != nil {
-			return nil, nil, err
-		}
-		groups[suffix] = rows
+	params, err := groupedRows(ctx, source, jw+"_scheduleJsonParams")
+	if err != nil {
+		return nil, nil, err
 	}
-	result := []SectionBuild{}
+	classes, err := groupedRows(ctx, source, catalog+"_adminClasses")
+	if err != nil {
+		return nil, nil, err
+	}
+	departments, err := firstChildValue(ctx, source, catalog+"_openDepartment", "code", optionalText)
+	if err != nil {
+		return nil, nil, err
+	}
+	exams, err := firstChildValue(ctx, source, catalog+"_examMode", "cn", optionalText)
+	if err != nil {
+		return nil, nil, err
+	}
+	languages, err := firstChildValue(ctx, source, catalog+"_teachLang", "cn", optionalText)
+	if err != nil {
+		return nil, nil, err
+	}
+	people, err := groupedNames(ctx, source, catalog+"_dateTimePlacePersonText")
+	if err != nil {
+		return nil, nil, err
+	}
+	teachers, err := groupedNames(ctx, source, catalog+"_teacherAssignmentList")
+	if err != nil {
+		return nil, nil, err
+	}
+	result := make([]SectionBuild, 0, len(parentCourses))
 	pairs := []SectionTeacherPair{}
-	err = source.Each(ctx, catalog, func(lesson snapshot.Row) error {
+	err = source.EachBorrowed(ctx, catalog, func(lesson snapshot.Row) error {
 		semester, ok := integer(lesson["semester_id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || semester < minSemester || !hasParent {
 			return nil
 		}
-		if _, exists := parentCourses[parent]; !exists {
+		course, exists := parentCourses[parent]
+		if !exists {
 			return fmt.Errorf("course identity missing for lesson parent %d", parent)
 		}
 		id, ok := integer(lesson["id"])
@@ -242,11 +253,12 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 		if !ok {
 			store = -1
 		}
-		children := map[string][]snapshot.Row{}
-		for _, suffix := range []string{"course", "openDepartment", "examMode", "teachLang", "adminClasses"} {
-			children[suffix] = groups[suffix][parent]
+		// LoadCourses already resolved the first course child for this parent.
+		details := sectionCatalog{
+			course: course, classes: classes[parent], people: people[parent],
+			examMode: exams[parent], department: departments[parent], language: languages[parent],
 		}
-		build, err := MapSection(lesson, schedule, firstRow(groups["requiredPeriodInfo"][store]), weeks[store], groups["scheduleJsonParams"][store], groups["dateTimePlacePersonText"][parent], children)
+		build, err := mapSection(lesson, schedule, required[store], weeks[store], params[store], details)
 		if err != nil {
 			return err
 		}
@@ -254,8 +266,8 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 			return nil
 		}
 		result = append(result, *build)
-		for _, assignment := range groups["teacherAssignmentList"][parent] {
-			if teacher, exists := teacherIDs[TeacherNameKey{build.JwID, text(assignment["cn"])}]; exists {
+		for _, name := range teachers[parent] {
+			if teacher, exists := teacherIDs[TeacherNameKey{build.JwID, name}]; exists {
 				pairs = append(pairs, SectionTeacherPair{build.JwID, teacher})
 			}
 		}

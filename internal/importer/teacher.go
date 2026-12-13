@@ -114,29 +114,33 @@ func canonical(values []reflect.Value) reflect.Value {
 	}
 	return best.value
 }
+
 func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurrence) (TeacherPlan, error) {
 	plan := TeacherPlan{CatalogIDs: map[TeacherNameKey]int64{}}
-	names := map[TeacherNameKey]map[int64]bool{}
-	groups := map[int64][]TeacherOccurrence{}
-	for _, item := range schedule {
-		key := TeacherNameKey{item.Section, item.Teacher.NameCN}
-		if names[key] == nil {
-			names[key] = map[int64]bool{}
-		}
-		names[key][item.Teacher.JwID] = true
-		groups[item.Teacher.JwID] = append(groups[item.Teacher.JwID], item)
+	type owner struct {
+		id        int64
+		ambiguous bool
 	}
-	supplemental := map[int64][]CatalogTeacherOccurrence{}
-	for _, item := range catalog {
+	names := make(map[TeacherNameKey]owner)
+	groups := make(map[int64][]*TeacherOccurrence)
+	for i := range schedule {
+		item := &schedule[i]
+		id := item.Teacher.JwID
+		key := TeacherNameKey{item.Section, item.Teacher.NameCN}
+		prior, seen := names[key]
+		names[key] = owner{id: id, ambiguous: prior.ambiguous || seen && prior.id != id}
+		groups[id] = append(groups[id], item)
+	}
+	supplemental := make(map[int64][]*CatalogTeacherOccurrence)
+	for i := range catalog {
+		item := &catalog[i]
 		key := TeacherNameKey{item.Section, item.Name}
-		ids := names[key]
-		if len(ids) != 1 {
+		person, known := names[key]
+		if !known || person.ambiguous {
 			continue
 		}
-		for id := range ids {
-			plan.CatalogIDs[key] = id
-			supplemental[id] = append(supplemental[id], item)
-		}
+		plan.CatalogIDs[key] = person.id
+		supplemental[person.id] = append(supplemental[person.id], item)
 	}
 	ids := make([]int64, 0, len(groups))
 	for id := range groups {
@@ -158,7 +162,10 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 				values := []reflect.Value{}
 				for _, item := range occurrences {
 					if item.Semester == semester {
-						values = append(values, reflect.ValueOf(item.Teacher).FieldByName(field))
+						v := reflect.ValueOf(&item.Teacher).Elem().FieldByName(field)
+						if !v.IsZero() {
+							values = append(values, v)
+						}
 					}
 				}
 				value := canonical(values)
@@ -183,7 +190,7 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 			values := []reflect.Value{}
 			for _, item := range supplemental[id] {
 				if item.Semester == latest {
-					values = append(values, reflect.ValueOf(item).FieldByName(field))
+					values = append(values, reflect.ValueOf(item).Elem().FieldByName(field))
 				}
 			}
 			value := canonical(values)
@@ -203,32 +210,35 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 	}
 	return plan, nil
 }
+
+type teacherContact struct {
+	email, telephone, mobile, address, postcode, qq, wechat *string
+}
+
+func mapTeacherContact(row snapshot.Row) teacherContact {
+	return teacherContact{
+		email: optionalText(row["email"]), telephone: optionalText(row["telephone"]),
+		mobile: optionalText(row["mobile"]), address: optionalText(row["address"]),
+		postcode: optionalText(row["postcode"]), qq: optionalText(row["qq"]), wechat: optionalText(row["wechat"]),
+	}
+}
+
 func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, error) {
 	const assignmentsTable = "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList"
-	grouped := func(table string) (map[int64][]snapshot.Row, error) {
-		result := map[int64][]snapshot.Row{}
-		err := source.Each(ctx, table, func(row snapshot.Row) error {
-			if id, ok := integer(row["parent_store_id"]); ok {
-				result[id] = append(result[id], row)
-			}
-			return nil
-		})
-		return result, err
-	}
-	assignments, err := grouped(assignmentsTable)
+	assignments, err := groupedRows(ctx, source, assignmentsTable)
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	contacts, err := grouped(assignmentsTable + "_contactInfo")
+	contacts, err := firstChildRow(ctx, source, assignmentsTable+"_contactInfo", mapTeacherContact)
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	catalogAssignments, err := grouped("catalog_teach_lesson_list_for_teach_teacherAssignmentList")
+	catalogAssignments, err := groupedRows(ctx, source, "catalog_teach_lesson_list_for_teach_teacherAssignmentList")
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	occurrences := []TeacherOccurrence{}
-	seen := map[string]bool{}
+	occurrences := make([]TeacherOccurrence, 0, 2*len(assignments))
+	seen := map[[3]int64]bool{}
 	err = source.EachScheduleTeacher(ctx, func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
 		if !ok {
@@ -243,7 +253,7 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 			return nil
 		}
 		semester, _ := integer(row["semester_id"])
-		key := fmt.Sprintf("%d:%d:%d", section, id, semester)
+		key := [3]int64{section, id, semester}
 		if seen[key] {
 			return nil
 		}
@@ -254,7 +264,7 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	err = source.Each(ctx, "jw_ws_schedule_table_datum_result_lessonList", func(lesson snapshot.Row) error {
+	err = source.EachBorrowed(ctx, "jw_ws_schedule_table_datum_result_lessonList", func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent {
@@ -273,23 +283,25 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 			if !ok {
 				semester, _ = integer(lesson["semester_id"])
 			}
-			contact := snapshot.Row{}
 			store, ok := integer(row["store_id"])
 			if !ok {
 				store = -1
 			}
-			if rows := contacts[store]; len(rows) > 0 {
-				contact = rows[0]
-			}
-			occurrences = append(occurrences, TeacherOccurrence{section, semester, Teacher{JwID: id, NameCN: name, PersonID: intPointer(row["personId"]), Code: optionalText(row["code"]), Age: intPointer(row["age"]), DepartmentCode: optionalText(row["departmentCode"]), Email: optionalText(contact["email"]), Telephone: optionalText(contact["telephone"]), Mobile: optionalText(contact["mobile"]), Address: optionalText(contact["address"]), Postcode: optionalText(contact["postcode"]), QQ: optionalText(contact["qq"]), Wechat: optionalText(contact["wechat"])}})
+			contact := contacts[store]
+			occurrences = append(occurrences, TeacherOccurrence{section, semester, Teacher{
+				JwID: id, NameCN: name, PersonID: intPointer(row["personId"]), Code: optionalText(row["code"]),
+				Age: intPointer(row["age"]), DepartmentCode: optionalText(row["departmentCode"]),
+				Email: contact.email, Telephone: contact.telephone, Mobile: contact.mobile, Address: contact.address,
+				Postcode: contact.postcode, QQ: contact.qq, Wechat: contact.wechat,
+			}})
 		}
 		return nil
 	})
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	catalog := []CatalogTeacherOccurrence{}
-	err = source.Each(ctx, "catalog_teach_lesson_list_for_teach", func(lesson snapshot.Row) error {
+	catalog := make([]CatalogTeacherOccurrence, 0, len(catalogAssignments))
+	err = source.EachBorrowed(ctx, "catalog_teach_lesson_list_for_teach", func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent {

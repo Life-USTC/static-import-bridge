@@ -18,6 +18,7 @@ type OfficialProfile struct {
 	SemesterJwID, CourseJwID int64
 	document                 string
 	compressed               []byte
+	dictionary               *s2.Dict
 	documentSize             int
 	checksum                 uint32
 }
@@ -33,11 +34,14 @@ func (p OfficialProfile) PayloadJSON() (string, error) {
 	if p.compressed == nil {
 		return p.document, nil
 	}
+	if p.dictionary == nil {
+		return "", errors.New("missing profile dictionary")
+	}
 	length, err := s2.DecodedLen(p.compressed)
 	if err != nil || length != p.documentSize {
 		return "", io.ErrUnexpectedEOF
 	}
-	body, err := s2.Decode(nil, p.compressed)
+	body, err := p.dictionary.Decode(nil, p.compressed)
 	if err != nil {
 		return "", err
 	}
@@ -47,21 +51,36 @@ func (p OfficialProfile) PayloadJSON() (string, error) {
 	return string(body), nil
 }
 
-// Reuse the largest scratch buffer. Keep only the exact encoded length of
-// each document and leave small or incompressible records unmodified.
-func (p *OfficialProfile) compact(buf []byte) []byte {
-	if len(p.document) < 2048 || s2.MaxEncodedLen(len(p.document)) < 0 {
-		return buf
+// Documents within one source table repeat many of the same fields. Seed
+// a shared dictionary from a bounded prefix. Each document remains separately
+// decodable, including earlier rows when later duplicates are rejected.
+type profileCompressor struct {
+	seed, scratch []byte
+	dictionary    *s2.Dict
+}
+
+func (c *profileCompressor) compact(p *OfficialProfile) {
+	if len(p.document) < 128 || s2.MaxEncodedLen(len(p.document)) < 0 {
+		return
+	}
+	if c.dictionary == nil {
+		n := min(len(p.document), s2.MaxDictSize-len(c.seed))
+		c.seed = append(c.seed, p.document[:n]...)
+		if len(c.seed) < 16<<10 {
+			return
+		}
+		c.dictionary = s2.MakeDict(c.seed, nil)
+		c.seed = nil
 	}
 	doc := []byte(p.document)
-	buf = s2.Encode(buf, doc)
-	if len(buf) < len(doc) {
-		p.compressed = bytes.Clone(buf)
+	c.scratch = c.dictionary.Encode(c.scratch, doc)
+	if len(c.scratch) < len(doc) {
+		p.compressed = bytes.Clone(c.scratch)
+		p.dictionary = c.dictionary
 		p.documentSize = len(doc)
 		p.checksum = crc32.ChecksumIEEE(doc)
 		p.document = ""
 	}
-	return buf
 }
 
 func profileID(value any) (int64, bool) {
@@ -179,7 +198,6 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 }
 
 func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables []string, section bool) ([]OfficialProfile, int, error) {
-	var scratch []byte
 	combined := map[int64]OfficialProfile{}
 	order := []int64{}
 	owners, blockedKeys := map[string]int64{}, map[string]bool{}
@@ -199,6 +217,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 		if err != nil {
 			return nil, conflicts, err
 		}
+		var compressor profileCompressor
 		pending := make([]OfficialProfile, 0, count)
 		rejected := map[int64]bool{}
 		seen, invalid := map[int64]bool{}, map[int64]bool{}
@@ -251,7 +270,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 					return nil
 				}
 			}
-			scratch = profile.compact(scratch)
+			compressor.compact(profile)
 			pending = append(pending, *profile)
 			return nil
 		})

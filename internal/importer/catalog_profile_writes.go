@@ -60,7 +60,9 @@ type profileUpdate struct {
 
 // Bounded CASE updates use the ORM's parameter binding and change only the JSON
 // column. Missing targets are never inserted; identical documents avoid writes.
-func updateProfiles(tx *gorm.DB, table string, rows []profileUpdate) error {
+// Pass a concrete model so GORM does not try to infer a schema by formatting
+// the entire update map, including every JSON document, as a diagnostic.
+func updateProfiles(tx *gorm.DB, rows []profileUpdate) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -74,7 +76,7 @@ func updateProfiles(tx *gorm.DB, table string, rows []profileUpdate) error {
 	}
 	sql.WriteString(" END")
 	value := gorm.Expr(sql.String(), args...)
-	return tx.Table(table).Where("id IN ?", ids).Where(`"officialProfile" IS DISTINCT FROM ?`, value).Update("officialProfile", value).Error
+	return tx.Where("id IN ?", ids).Where(`"officialProfile" IS DISTINCT FROM ?`, value).Update("officialProfile", value).Error
 }
 
 func UpsertOfficialProfiles(tx *gorm.DB, profiles CatalogProfiles, conflicts map[int64]bool) (ProfileStats, error) {
@@ -114,7 +116,7 @@ func UpsertOfficialProfiles(tx *gorm.DB, profiles CatalogProfiles, conflicts map
 				stats.CourseMissing++
 			}
 		}
-		if err := updateProfiles(tx, "Course", updates); err != nil {
+		if err := updateProfiles(tx.Model(&Course{}), updates); err != nil {
 			return stats, err
 		}
 	}
@@ -166,7 +168,7 @@ func UpsertOfficialProfiles(tx *gorm.DB, profiles CatalogProfiles, conflicts map
 			updates = append(updates, profileUpdate{row.ID, document})
 			stats.Sections++
 		}
-		if err := updateProfiles(tx, "Section", updates); err != nil {
+		if err := updateProfiles(tx.Model(&Section{}), updates); err != nil {
 			return stats, err
 		}
 	}

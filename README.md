@@ -45,9 +45,14 @@ the connection closes. On restart the worker recovers running claims.
 [Compose](deploy/static-import/compose.yml) supplies the publisher settings
 and paths, mounts the queue at `/data` and the worker's cache at `/cache`.
 The image runs as UID and GID 1000. The worker gets one CPU and 2500 MiB
-with no swap. Its Go heap has a soft limit of 1152 MiB by default, leaving
+with no swap. Its Go heap has a soft limit of 896 MiB by default, leaving
 room for SQLite, native allocations and file caching. An explicit
 `GOMEMLIMIT` overrides the soft limit.
+
+During an import, course and section profiles each share a temporary
+compression dictionary. The database and digests use the original JSON.
+After committing a new publication, the worker returns unused heap space
+to the operating system before waiting for the next delivery.
 
 The worker reserves space for the incoming SQLite file and compressed copy
 within a 2 GiB cache budget. It evicts older snapshots and removes interrupted

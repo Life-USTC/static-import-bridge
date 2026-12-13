@@ -50,7 +50,7 @@ func importCommand(ctx context.Context, mode string) error {
 	if os.Getenv("GOMEMLIMIT") == "" {
 		// Respect an explicit operator budget. Leave space for SQLite, the
 		// PostgreSQL driver and the compressed artifact in the worker cgroup.
-		debug.SetMemoryLimit(1152 << 20)
+		debug.SetMemoryLimit(896 << 20)
 	}
 	connect, cancel := context.WithTimeout(ctx, 30*time.Second)
 	db, err := importer.Open(connect, dsn)
@@ -78,7 +78,13 @@ func importCommand(ctx context.Context, mode string) error {
 		worker := bridge.Worker{
 			Queue: queue, Request: request,
 			Process: func(ctx context.Context, d importer.Delivery) (importer.Report, error) {
-				return d.Process(ctx, db, client)
+				report, err := d.Process(ctx, db, client)
+				// Publications are infrequent. Release the discarded plan before
+				// sleeping, keeping only the verified summaries needed by the next job.
+				if report.Outcome == "committed" {
+					debug.FreeOSMemory()
+				}
+				return report, err
 			},
 		}
 		return worker.Run(ctx)
