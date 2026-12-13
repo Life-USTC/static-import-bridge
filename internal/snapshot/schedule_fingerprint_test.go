@@ -74,7 +74,10 @@ func TestScheduleFingerprints(t *testing.T) {
 	if keys() != nil {
 		t.Fatal("ambiguous semester reused")
 	}
-	exec("UPDATE " + ScheduleTable + " SET semester_id=3 WHERE store_id=200; ALTER TABLE " + ScheduleTable + " ADD COLUMN _RoWiD_ INTEGER")
+	// SQLite 3.55 rejects adding a rowid alias via ALTER TABLE. Older
+	// snapshots can still declare one when the table is created.
+	exec("DROP TABLE " + ScheduleTable + "; CREATE TABLE " + ScheduleTable +
+		"(store_id INTEGER PRIMARY KEY, semester_id, _RoWiD_ INTEGER); INSERT INTO " + ScheduleTable + " VALUES(1,1,42)")
 	if keys() != nil {
 		t.Fatal("shadowed row identity reused")
 	}

@@ -60,6 +60,22 @@ func TestReadOnlyStreamingFixture(t *testing.T) {
 	if err = db.Each(ctx, "metadata", func(Row) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
+	// A cancellation during iteration must stop this cursor and leave the
+	// single read connection ready for the next query.
+	stream, stopStream := context.WithCancel(t.Context())
+	defer stopStream()
+	visited := 0
+	err = db.Each(stream, "metadata", func(Row) error {
+		visited++
+		stopStream()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || visited != 1 {
+		t.Fatalf("canceled after %d rows: %v", visited, err)
+	}
+	if next, err := db.Metadata(t.Context()); err != nil || len(next) != len(metadata) {
+		t.Fatalf("read after cancellation: got %d entries: %v", len(next), err)
+	}
 	stop := errors.New("stop iteration")
 	if err = db.Each(t.Context(), "metadata", func(Row) error { return stop }); !errors.Is(err, stop) {
 		t.Fatal(err)
