@@ -177,6 +177,10 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 			return false, err
 		}
 	}
+	return supplementOfficialProfile(next, section, preferred, payload)
+}
+
+func supplementOfficialProfile(next *OfficialProfile, section bool, preferred, payload profileObject) (bool, error) {
 	if !sameProfileCourse(preferred, payload) {
 		return false, nil
 	}
@@ -197,7 +201,59 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 	return true, nil
 }
 
-func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables []string, section bool) ([]OfficialProfile, int, error) {
+func sectionProfile(row snapshot.Row) (*OfficialProfile, profileObject) {
+	document, _ := row["payload_json"].(string)
+	payload, err := parseProfileJSON(document)
+	if err != nil {
+		return nil, nil
+	}
+	return mapOfficialProfile(row, payload), payload
+}
+
+// A one-to-one catalog needs only one parse per document and one compression
+// per pair. A partial scan can supply conversions but cannot determine which
+// profiles survive. The full conflict pass must still see both tables.
+func pairedSectionProfiles(ctx context.Context, source *snapshot.Database) ([]OfficialProfile, bool, error) {
+	mismatch := errors.New("unmatched section profiles")
+	profiles := []OfficialProfile{}
+	seen := map[int64]bool{}
+	var compressor profileCompressor
+	complete, err := source.EachSectionProfilePair(ctx, sectionProfileTables, func(a, b snapshot.Row) error {
+		first, preferred := sectionProfile(a)
+		next, fallback := sectionProfile(b)
+		if first == nil || next == nil || first.JwID != next.JwID || seen[first.JwID] ||
+			first.SemesterJwID != next.SemesterJwID || first.Code != next.Code {
+			return mismatch
+		}
+		merged, err := supplementOfficialProfile(next, true, preferred, fallback)
+		if err != nil {
+			return err
+		}
+		if !merged {
+			return mismatch
+		}
+		seen[first.JwID] = true
+		compressor.compact(next)
+		profiles = append(profiles, *next)
+		return nil
+	})
+	if err == mismatch {
+		return profiles, false, nil
+	}
+	if err != nil || !complete {
+		return nil, false, err
+	}
+	return profiles, true, nil
+}
+
+func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables []string, section bool, verified []OfficialProfile) ([]OfficialProfile, int, error) {
+	// Only the first primary row and its unique companion were validated
+	// together in this snapshot. Later duplicates still have to invalidate
+	// the first row, even if it has already been converted and compressed.
+	pairs := make(map[int64]*OfficialProfile, len(verified))
+	for i := range verified {
+		pairs[verified[i].JwID] = &verified[i]
+	}
 	combined := map[int64]OfficialProfile{}
 	order := []int64{}
 	owners, blockedKeys := map[string]int64{}, map[string]bool{}
@@ -229,17 +285,16 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 				return nil
 			}
 			known, exists := combined[id]
+			var profile *OfficialProfile
 			var sectionPayload profileObject
-			if section {
-				document, _ := row["payload_json"].(string)
-				parsed, err := parseProfileJSON(document)
-				if err != nil {
-					invalid[id] = true
-					return nil
-				}
-				sectionPayload = parsed
+			reuse := pairs[id] != nil && !seen[id]
+			if reuse {
+				profile = pairs[id]
+			} else if section {
+				profile, sectionPayload = sectionProfile(row)
+			} else {
+				profile = mapOfficialProfile(row, nil)
 			}
-			profile := mapOfficialProfile(row, sectionPayload)
 			if profile == nil {
 				invalid[id] = true
 				return nil
@@ -260,7 +315,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 				rejected[profile.JwID] = true
 				return nil
 			}
-			if exists {
+			if exists && !reuse {
 				ok, err := mergeOfficialProfile(known, profile, section, sectionPayload)
 				if err != nil {
 					return err
@@ -270,7 +325,9 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 					return nil
 				}
 			}
-			compressor.compact(profile)
+			if !reuse {
+				compressor.compact(profile)
+			}
 			pending = append(pending, *profile)
 			return nil
 		})
@@ -317,11 +374,15 @@ var sectionProfileTables = []string{"catalog_teach_lesson_infos", "jw_catalog_le
 func LoadCatalogProfiles(ctx context.Context, source *snapshot.Database) (CatalogProfiles, error) {
 	var result CatalogProfiles
 	var err error
-	result.Courses, result.CourseIdentityConflicts, err = readOfficialProfiles(ctx, source, courseProfileTables, false)
+	result.Courses, result.CourseIdentityConflicts, err = readOfficialProfiles(ctx, source, courseProfileTables, false, nil)
 	if err != nil {
 		return result, err
 	}
-	result.Sections, result.SectionIdentityConflicts, err = readOfficialProfiles(ctx, source, sectionProfileTables, true)
+	var paired bool
+	result.Sections, paired, err = pairedSectionProfiles(ctx, source)
+	if err == nil && !paired {
+		result.Sections, result.SectionIdentityConflicts, err = readOfficialProfiles(ctx, source, sectionProfileTables, true, result.Sections)
+	}
 	return result, err
 }
 func OfficialCourseBuilds(courses []CourseBuild, profiles CatalogProfiles) []CourseBuild {

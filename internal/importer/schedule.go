@@ -460,7 +460,7 @@ func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][
 	if len(inserts) > 0 {
 		// GORM populates generated IDs on the inserted slice. Bind the new
 		// links directly instead of fetching and rematching every schedule.
-		if err := tx.CreateInBatches(&inserts, 500).Error; err != nil {
+		if err := tx.CreateInBatches(&inserts, 1000).Error; err != nil {
 			return err
 		}
 		for i := range inserts {
@@ -469,45 +469,72 @@ func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][
 			}
 			newLinks[i].scheduleID = inserts[i].ID
 		}
-		if err := writeScheduleLinks(tx, newLinks, w.teachers, false); err != nil {
+		if err := insertScheduleLinks(tx, newLinks, w.teachers); err != nil {
 			return err
 		}
 	}
-	return writeScheduleLinks(tx, currentLinks, w.teachers, true)
+	return reconcileScheduleLinks(tx, currentLinks, w.teachers)
 }
 
-// A new slot has no old participants. For retained slots, compare both
-// nullable values before sending a write and remove only unobserved links.
-func writeScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]int64, existing bool) error {
-	type pair struct{ scheduleID, teacherID int64 }
-	for batch := range slices.Chunk(links, 1000) {
-		var previous map[pair]ScheduleTeacher
-		if existing {
-			ids := make([]int64, len(batch))
-			for i, slot := range batch {
-				ids[i] = slot.scheduleID
-			}
-			var rows []ScheduleTeacher
-			if err := tx.Where(`"A" IN ?`, ids).Find(&rows).Error; err != nil {
+func (p TeacherParticipation) link(scheduleID int64, teachers map[int64]int64) (ScheduleTeacher, error) {
+	id, ok := teachers[p.TeacherJwID]
+	if !ok {
+		return ScheduleTeacher{}, fmt.Errorf("unresolved schedule teacher")
+	}
+	return ScheduleTeacher{scheduleID, id, p.Periods, p.ExerciseClass}, nil
+}
+
+// New slots need no read or conflict handling. Fill each insert by link
+// count, even when one slot has several teachers and the next has none.
+func insertScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]int64) error {
+	const batchSize = 1500
+	rows := make([]ScheduleTeacher, 0, min(len(links), batchSize))
+	for _, slot := range links {
+		for _, participant := range slot.teachers {
+			row, err := participant.link(slot.scheduleID, teachers)
+			if err != nil {
 				return err
 			}
-			previous = make(map[pair]ScheduleTeacher, len(rows))
-			for _, row := range rows {
-				previous[pair{row.ScheduleID, row.TeacherID}] = row
+			rows = append(rows, row)
+			if len(rows) == batchSize {
+				if err := tx.Create(&rows).Error; err != nil {
+					return err
+				}
+				rows = rows[:0]
 			}
 		}
-		var records []ScheduleTeacher
-		if !existing {
-			records = make([]ScheduleTeacher, 0, len(batch))
+	}
+	if len(rows) > 0 {
+		return tx.Create(&rows).Error
+	}
+	return nil
+}
+
+// Retained slots are reconciled by complete slot, including all of their old
+// participants. Compare both nullable values before sending an update.
+func reconcileScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]int64) error {
+	type pair struct{ scheduleID, teacherID int64 }
+	for batch := range slices.Chunk(links, 1000) {
+		ids := make([]int64, len(batch))
+		for i, slot := range batch {
+			ids[i] = slot.scheduleID
 		}
+		var rows []ScheduleTeacher
+		if err := tx.Where(`"A" IN ?`, ids).Find(&rows).Error; err != nil {
+			return err
+		}
+		previous := make(map[pair]ScheduleTeacher, len(rows))
+		for _, row := range rows {
+			previous[pair{row.ScheduleID, row.TeacherID}] = row
+		}
+		var records []ScheduleTeacher
 		for _, slot := range batch {
 			for _, participant := range slot.teachers {
-				id, ok := teachers[participant.TeacherJwID]
-				if !ok {
-					return fmt.Errorf("unresolved schedule teacher")
+				row, err := participant.link(slot.scheduleID, teachers)
+				if err != nil {
+					return err
 				}
-				key := pair{slot.scheduleID, id}
-				row := ScheduleTeacher{slot.scheduleID, id, participant.Periods, participant.ExerciseClass}
+				key := pair{row.ScheduleID, row.TeacherID}
 				old, found := previous[key]
 				delete(previous, key)
 				if !found || !reflect.DeepEqual(old, row) {
@@ -525,14 +552,11 @@ func writeScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]i
 			}
 		}
 		if len(records) > 0 {
-			write := tx
-			if existing {
-				write = tx.Clauses(clause.OnConflict{
-					Columns:   []clause.Column{{Name: "A"}, {Name: "B"}},
-					DoUpdates: clause.AssignmentColumns([]string{"periods", "exerciseClass"}),
-				})
+			update := clause.OnConflict{
+				Columns:   []clause.Column{{Name: "A"}, {Name: "B"}},
+				DoUpdates: clause.AssignmentColumns([]string{"periods", "exerciseClass"}),
 			}
-			if err := write.CreateInBatches(&records, 500).Error; err != nil {
+			if err := tx.Clauses(update).CreateInBatches(&records, 500).Error; err != nil {
 				return err
 			}
 		}
