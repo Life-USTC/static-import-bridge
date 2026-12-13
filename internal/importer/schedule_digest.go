@@ -44,13 +44,23 @@ func digestPeriods(value *float64) *float64 {
 // DigestLine returns the JSON schedule line used by the semester import group.
 // The group writer sorts whole lines by UTF-16 and supplies the newline.
 func (b *ScheduleBuild) DigestLine() (string, error) {
-	row := scheduleDigest{
+	return new(scheduleDigest).line(b)
+}
+
+func (row *scheduleDigest) line(b *ScheduleBuild) (string, error) {
+	// Reuse the participant storage, but reset every optional field and
+	// preserve [] (never null) for a slot with no participants.
+	teachers := row.Teachers
+	if teachers == nil || cap(teachers) < len(b.Teachers) {
+		teachers = make([]scheduleDigestTeacher, len(b.Teachers))
+	}
+	*row = scheduleDigest{
 		Periods: digestPeriods(b.SourcePeriods), DateText: b.DateText, Weekday: b.Weekday,
 		StartTime: b.StartTime, EndTime: b.EndTime, Experiment: b.Experiment,
 		CustomPlace: b.CustomPlace, LessonType: b.LessonType, WeekIndex: b.WeekIndex,
 		StartUnit: b.StartUnit, EndUnit: b.EndUnit, RoomJwID: b.RoomJwID,
 		SectionJwID: b.SectionJwID, GroupJwID: b.GroupJwID,
-		Teachers: make([]scheduleDigestTeacher, len(b.Teachers)),
+		Teachers: teachers[:len(b.Teachers)],
 	}
 	if b.Date != nil {
 		row.Date = b.Date.UTC().Format("2006-01-02T15:04:05.000Z")

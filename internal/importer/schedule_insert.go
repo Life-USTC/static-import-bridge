@@ -37,8 +37,9 @@ var insertScheduleSQL = `INSERT INTO "Schedule" (` + scheduleInsertFields + `)
 	          "customPlace", "weekIndex", "roomId"`
 
 func insertSchedules(tx *gorm.DB, rows []Schedule) error {
+	pending := make(map[scheduleIdentity]*Schedule, min(len(rows), 1000))
 	for batch := range slices.Chunk(rows, 1000) {
-		pending := make(map[scheduleIdentity]*Schedule, len(batch))
+		clear(pending) // The single-row fallback leaves keys behind.
 		for i := range batch {
 			pending[batch[i].key()] = &batch[i]
 		}
@@ -84,8 +85,8 @@ var (
 
 func assignScheduleIDs(result *sql.Rows, pending map[scheduleIdentity]*Schedule) error {
 	defer result.Close()
+	var row Schedule
 	for result.Next() {
-		var row Schedule
 		if err := result.Scan(&row.ID, &row.SectionID, &row.ScheduleGroupID, &row.Date, &row.Weekday,
 			&row.StartTime, &row.EndTime, &row.CustomPlace, &row.WeekIndex, &row.RoomID); err != nil {
 			return err

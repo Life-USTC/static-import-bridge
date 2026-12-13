@@ -227,12 +227,13 @@ func (p *academicPlan) hashSemesters(ctx context.Context, source *snapshot.Datab
 		if t == nil || t.hasSchedules {
 			return fmt.Errorf("unexpected schedule semester %d", term)
 		}
+		var digest scheduleDigest
 		lines := make([]string, len(slots))
 		for i := range slots {
 			if bySection[slots[i].SectionJwID] != t {
 				return errors.New("schedule outside its section semester")
 			}
-			line, err := slots[i].DigestLine()
+			line, err := digest.line(&slots[i])
 			if err != nil {
 				return err
 			}
