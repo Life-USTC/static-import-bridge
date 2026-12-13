@@ -15,7 +15,10 @@ per queue.**
 2. The worker compares the signed identity with the manifest. A matching
    completed generation can skip the download. Otherwise the worker checks
    both artifact sizes and SHA-256 digests, expands the gzip stream and
-   atomically publishes each verified file into its cache.
+   syncs each verified file before atomically publishing it into the cache.
+   On supported Linux systems, the worker asks the kernel to start writing
+   each complete 32 MiB range early. If that hint is unavailable, the same
+   final sync still runs.
 3. The importer validates source coverage before applying changes. PostgreSQL
    holds the import advisory lock while the restricted importer checks the
    generation again, reconciles data and writes the revision, group digests
