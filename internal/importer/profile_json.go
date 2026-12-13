@@ -216,6 +216,20 @@ type profileEncoder struct {
 	encoder *json.Encoder
 }
 
+// Most profile keys need no escaping with SetEscapeHTML(false). Leave
+// control characters, quotes, backslashes and all non-ASCII to encoding/json.
+func (e profileEncoder) writeName(name string) error {
+	for i := 0; i < len(name); i++ {
+		if b := name[i]; b < 0x20 || b >= utf8.RuneSelf || b == '"' || b == '\\' {
+			return e.write(name)
+		}
+	}
+	e.out.WriteByte('"')
+	e.out.WriteString(name)
+	e.out.WriteByte('"')
+	return nil
+}
+
 func (e profileEncoder) write(value any) error {
 	switch v := value.(type) {
 	case profileObject:
@@ -224,7 +238,7 @@ func (e profileEncoder) write(value any) error {
 			if i > 0 {
 				e.out.WriteByte(',')
 			}
-			if err := e.write(field.key); err != nil {
+			if err := e.writeName(field.key); err != nil {
 				return err
 			}
 			e.out.WriteByte(':')
@@ -275,8 +289,8 @@ func encodeProfileJSON(value any) (string, error) {
 	return line, err
 }
 
-// The consumer borrows the encoded bytes until it returns. Callers that keep
-// a profile need their own string, but a digest can read the buffer directly.
+// The consumer borrows the encoded bytes until it returns. Digests and
+// compressors can read them directly. Retained documents need their own copy.
 func withProfileJSON(value any, consume func([]byte)) error {
 	e := profileEncodingPool.Get().(*profileEncoder)
 	if err := e.write(value); err != nil {

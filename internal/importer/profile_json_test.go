@@ -1,6 +1,8 @@
 package importer
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 	"reflect"
 	"strings"
@@ -8,6 +10,30 @@ import (
 
 	"github.com/valyala/fastjson"
 )
+
+func TestProfileNameEscaping(t *testing.T) {
+	var out bytes.Buffer
+	reference := json.NewEncoder(&out)
+	reference.SetEscapeHTML(false)
+	check := func(key string) {
+		t.Helper()
+		out.Reset()
+		if err := reference.Encode(map[string]int{key: 1}); err != nil {
+			t.Fatal(err)
+		}
+		want := literalJSONSeparators(strings.TrimSuffix(out.String(), "\n"))
+		got, err := encodeProfileJSON(profileObject{{key, 1}})
+		if err != nil || got != want {
+			t.Fatalf("key %q: got %q, want %q (%v)", key, got, want, err)
+		}
+	}
+	for _, key := range []string{"", "0", "<tag>&", "序🧪", "\u2028\u2029", "\\u2028\\u2029", "a\\\"\n"} {
+		check(key)
+	}
+	for i := 0; i <= 255; i++ {
+		check("prefix" + string([]byte{byte(i)}) + "suffix")
+	}
+}
 
 func TestProfileScratchOwnership(t *testing.T) {
 	const body = `{"name":"介绍","list":[true,null,{"abbr":"A\\B"}],"code":"T1"}`
