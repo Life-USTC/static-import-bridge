@@ -3,8 +3,12 @@ package importer
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
@@ -161,9 +165,72 @@ func TestPostgresSectionSnapshot(t *testing.T) {
 		if _, err = UpsertSections(tx, builds, SectionReferences{}); err == nil {
 			t.Fatal("missing course reference accepted")
 		}
+		checkSectionBatches(t, tx, section.CourseID, *section.SemesterID)
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkSectionBatches(t *testing.T, tx *gorm.DB, course, semester int64) {
+	t.Helper()
+	rollback := errors.New("discard section batches")
+	err := tx.Transaction(func(db *gorm.DB) error {
+		rows := make([]Section, 251)
+		profiles := make(map[int64]*OfficialProfile, len(rows))
+		for i := range rows {
+			key := int64(9000000 - i)
+			rows[i] = Section{JwID: key, CourseID: course, SemesterID: &semester, Code: fmt.Sprintf("section-%d", i)}
+			profiles[key] = &OfficialProfile{document: fmt.Sprintf(`{"key":%d}`, key)}
+		}
+		remark, graduate, credits := `{东区, "A"\B}`, false, 0.25
+		rows[0].Remark, rows[0].GraduateAndPostgraduate, rows[0].Credits = &remark, &graduate, &credits
+		rows[0].CatalogAdminClasses = []CatalogClassName{{NameCN: "班级"}}
+		rows[0].ScheduleJsonParams = []snapshot.Row{{"text": remark}}
+		rows[0].SuggestScheduleWeeks = []int64{1, 16}
+		rows[0].DateTimePlacePersonText = []string{"NULL", remark}
+		rows[1].CatalogAdminClasses = []CatalogClassName{}
+		rows[1].ScheduleJsonParams = []snapshot.Row{}
+		rows[1].SuggestScheduleWeeks = []int64{}
+		rows[1].DateTimePlacePersonText = []string{}
+		ids, err := upsertProfiledSections(db, rows, profiles)
+		if err != nil {
+			return err
+		}
+		// Mix one changed row with unchanged conflicts in the first batch.
+		rows[1].Code = "changed"
+		replay, err := upsertProfiledSections(db, rows, profiles)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(ids, replay) || len(ids) != len(rows) {
+			t.Fatal("mixed section replay changed identities")
+		}
+		var saved []Section
+		first, last := rows[len(rows)-1].JwID, rows[0].JwID
+		if err := db.Where(`"jwId" BETWEEN ? AND ?`, first, last).Order("id").Find(&saved).Error; err != nil {
+			return err
+		}
+		if len(saved) != len(rows) {
+			t.Fatalf("stored %d sections, expected %d", len(saved), len(rows))
+		}
+		for i := range rows {
+			rows[i].ID = ids[rows[i].JwID]
+			if !reflect.DeepEqual(saved[i], rows[i]) {
+				t.Fatalf("section %d fields or identity order changed", rows[i].JwID)
+			}
+		}
+		var matches int64
+		if err := db.Model(&Section{}).Where(`"jwId" BETWEEN ? AND ? AND "officialProfile"->>'key' = "jwId"::text`, first, last).Count(&matches).Error; err != nil {
+			return err
+		}
+		if matches != int64(len(rows)) {
+			t.Fatal("profile attached to the wrong section")
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
 		t.Fatal(err)
 	}
 }
