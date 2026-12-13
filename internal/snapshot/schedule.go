@@ -11,11 +11,53 @@ import (
 const ScheduleTable = "jw_ws_schedule_table_datum_result_scheduleList"
 const scheduleRooms = ScheduleTable + "_room"
 
+// ScheduleRow holds the SQLite values as stored. Optional columns in old
+// archives remain nil, and conversion belongs to the importer.
+type ScheduleRow struct {
+	StoreID, Semester, LessonID, GroupID, Periods, Date, Weekday  any
+	StartTime, EndTime, TeacherID, PersonID                       any
+	Experiment, CustomPlace, LessonType, WeekIndex, ExerciseClass any
+	RoomID, NestedRoomID, SectionOrdinal                          any
+}
+
+func (row *ScheduleRow) projection(columns []string) (selected []string, destinations []any) {
+	// Keep unneeded names, fetch metadata and source period-unit columns
+	// out of SQLite's sort and the driver. Archives may omit optional fields.
+	for _, column := range []struct {
+		name string
+		dest *any
+	}{
+		{"store_id", &row.StoreID},
+		{"semester_id", &row.Semester},
+		{"lessonId", &row.LessonID},
+		{"scheduleGroupId", &row.GroupID},
+		{"periods", &row.Periods},
+		{"date", &row.Date},
+		{"weekday", &row.Weekday},
+		{"startTime", &row.StartTime},
+		{"endTime", &row.EndTime},
+		{"teacherId", &row.TeacherID},
+		{"personId", &row.PersonID},
+		{"experiment", &row.Experiment},
+		{"customPlace", &row.CustomPlace},
+		{"lessonType", &row.LessonType},
+		{"weekIndex", &row.WeekIndex},
+		{"exerciseClass", &row.ExerciseClass},
+		{"roomId", &row.RoomID},
+	} {
+		if slices.Contains(columns, column.name) {
+			selected = append(selected, "slot."+column.name)
+			destinations = append(destinations, column.dest)
+		}
+	}
+	return selected, destinations
+}
+
 // EachSchedule visits the same semester and store order as EachSemester
 // without rescanning both unindexed history tables for every semester.
 // The lowest room store ID wins within a parent and normalized semester.
 // The callback borrows its row until it returns.
-func (d *Database) EachSchedule(ctx context.Context, visit func(Row) error) error {
+func (d *Database) EachSchedule(ctx context.Context, visit func(*ScheduleRow) error) error {
 	return d.EachScheduleIn(ctx, ScheduleScan{}, visit)
 }
 
@@ -29,7 +71,7 @@ type ScheduleScan struct {
 // EachScheduleIn filters the read side as well as the write scope for small
 // incremental changes. Empty terms request the complete verified history.
 // The callback must copy any row it needs after returning.
-func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit func(Row) error) error {
+func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit func(*ScheduleRow) error) error {
 	db := d.db.WithContext(ctx)
 	fields, err := d.Fields(ctx, scheduleRooms)
 	if err != nil {
@@ -39,20 +81,9 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 	if err != nil {
 		return err
 	}
-	// Keep unneeded names, fetch metadata and source period-unit columns
-	// out of SQLite's sort and the driver. Archives may omit optional fields.
-	var selected []string
-	for _, name := range []string{
-		"store_id", "semester_id", "lessonId", "scheduleGroupId", "periods", "date", "weekday",
-		"startTime", "endTime", "teacherId", "personId", "experiment", "customPlace", "lessonType",
-		"weekIndex", "exerciseClass", "roomId",
-	} {
-		if slices.Contains(columns, name) {
-			selected = append(selected, "slot."+name)
-		}
-	}
+	var row ScheduleRow
+	selected, destinations := row.projection(columns)
 	projection := strings.Join(selected, ",")
-	reuse := make(Row, len(selected)+2)
 	const term = "COALESCE(CAST(slot.semester_id AS INTEGER), 0)"
 	slots := db.Table(ScheduleTable + " AS slot")
 	if len(scan.SectionOrder) > 0 {
@@ -68,6 +99,7 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 		) AS position ON position.lesson = CAST(CAST(slot.lessonId AS NUMERIC) AS INTEGER)`, string(order)).
 			Order("position.ordinal")
 		projection += ", position.ordinal AS sectionOrdinal"
+		destinations = append(destinations, &row.SectionOrdinal)
 	} else {
 		slots = slots.Order(term)
 	}
@@ -76,22 +108,39 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 	if len(terms) > 0 {
 		slots = slots.Where(term+" IN ?", terms)
 	}
-	if !slices.Contains(fields, "id") {
-		return scanQuery(ctx, slots.Select(projection), reuse, visit)
-	}
-	const roomTerm = "COALESCE(CAST(semester_id AS INTEGER), 0)"
-	first := db.Table(scheduleRooms).
-		Select("parent_store_id, " + roomTerm + " AS term, MIN(store_id) AS first_id").
-		Group("parent_store_id, " + roomTerm)
-	if len(terms) > 0 {
-		first = first.Where(roomTerm+" IN ?", terms)
-	}
-	slots = slots.Select(projection+", room.id AS nestedRoomId").
-		Joins("LEFT JOIN (?) AS chosen ON chosen.parent_store_id=slot.store_id AND chosen.term="+term, first).
-		Joins("LEFT JOIN " + scheduleRooms + ` AS room ON room.store_id=chosen.first_id
+	if slices.Contains(fields, "id") {
+		const roomTerm = "COALESCE(CAST(semester_id AS INTEGER), 0)"
+		first := db.Table(scheduleRooms).
+			Select("parent_store_id, " + roomTerm + " AS term, MIN(store_id) AS first_id").
+			Group("parent_store_id, " + roomTerm)
+		if len(terms) > 0 {
+			first = first.Where(roomTerm+" IN ?", terms)
+		}
+		projection += ", room.id AS nestedRoomId"
+		destinations = append(destinations, &row.NestedRoomID)
+		slots = slots.
+			Joins("LEFT JOIN (?) AS chosen ON chosen.parent_store_id=slot.store_id AND chosen.term="+term, first).
+			Joins("LEFT JOIN " + scheduleRooms + ` AS room ON room.store_id=chosen.first_id
             AND room.parent_store_id=slot.store_id
             AND COALESCE(CAST(room.semester_id AS INTEGER), 0)=chosen.term`)
-	return scanQuery(ctx, slots, reuse, visit)
+	}
+	rows, err := slots.Select(projection).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := rows.Scan(destinations...); err != nil {
+			return err
+		}
+		if err := visit(&row); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // EachScheduleTeacher excludes unrelated slot payloads and removes exact

@@ -11,20 +11,20 @@ import (
 
 func TestScheduleDigestLine(t *testing.T) {
 	first, second, room := int64(21), int64(19), int64(70)
-	base := snapshot.Row{"lessonId": int64(901), "scheduleGroupId": int64(12)}
+	base := &snapshot.ScheduleRow{LessonID: int64(901), GroupID: int64(12)}
 	absent := MapSchedule(base, nil, nil)
-	ordinary := snapshot.Row{
-		"lessonId": int64(901), "scheduleGroupId": int64(12), "date": "2026-12-03",
-		"weekday": int64(4), "startTime": int64(750), "endTime": int64(925), "weekIndex": int64(1),
-		"periods": 1.5, "exerciseClass": int64(0), "customPlace": "A&B", "lessonType": "研讨",
+	ordinary := &snapshot.ScheduleRow{
+		LessonID: int64(901), GroupID: int64(12), Date: "2026-12-03",
+		Weekday: int64(4), StartTime: int64(750), EndTime: int64(925), WeekIndex: int64(1),
+		Periods: 1.5, ExerciseClass: int64(0), CustomPlace: "A&B", LessonType: "研讨",
 	}
 	single := MapSchedule(ordinary, &first, &room)
 	conflict := MapSchedule(ordinary, &first, &room)
-	ordinary["periods"], ordinary["exerciseClass"] = 2.0, int64(1)
+	ordinary.Periods, ordinary.ExerciseClass = 2.0, int64(1)
 	if err := MergeSchedule(&conflict, MapSchedule(ordinary, &second, &room)); err != nil {
 		t.Fatal(err)
 	}
-	base["periods"], base["customPlace"], base["exerciseClass"] = math.Copysign(0, -1), "a\u2028.\u2029b", false
+	base.Periods, base.CustomPlace, base.ExerciseClass = math.Copysign(0, -1), "a\u2028.\u2029b", false
 	zero := MapSchedule(base, &second, nil)
 
 	// Goldens from Bun's mapSchedule, mergeSchedule and importGroupDigest

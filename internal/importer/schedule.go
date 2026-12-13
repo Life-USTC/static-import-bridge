@@ -89,25 +89,35 @@ func scheduleKey(section, group int64, date string, weekday, start, end int64, p
 func (b ScheduleBuild) key() scheduleIdentity {
 	return scheduleKey(b.SectionJwID, b.GroupJwID, b.DateText, b.Weekday, b.StartTime, b.EndTime, b.CustomPlace, b.WeekIndex, b.RoomJwID)
 }
-func MapSchedule(row snapshot.Row, teacher, room *int64) ScheduleBuild {
-	start, _ := integer(row["startTime"])
-	end, _ := integer(row["endTime"])
-	week, _ := integer(row["weekIndex"])
-	weekday, _ := integer(row["weekday"])
-	section, _ := integer(row["lessonId"])
-	group, _ := integer(row["scheduleGroupId"])
+
+func MapSchedule(row *snapshot.ScheduleRow, teacher, room *int64) ScheduleBuild {
+	start, _ := integer(row.StartTime)
+	end, _ := integer(row.EndTime)
+	week, _ := integer(row.WeekIndex)
+	weekday, _ := integer(row.Weekday)
+	section, _ := integer(row.LessonID)
+	group, _ := integer(row.GroupID)
 	a, b := scheduleUnits(start, end)
-	periods := floatPointer(row["periods"])
+	periods := floatPointer(row.Periods)
 	count := 0.0
 	if periods != nil {
 		count = *periods
 	}
 	var experiment *string
-	if row["experiment"] != nil {
-		s := fmt.Sprint(row["experiment"])
+	if row.Experiment != nil {
+		s := fmt.Sprint(row.Experiment)
 		experiment = &s
 	}
-	item := ScheduleBuild{Schedule: Schedule{Periods: count, Date: date(row["date"]), Weekday: weekday, StartTime: start, EndTime: end, Experiment: experiment, CustomPlace: optionalText(row["customPlace"]), LessonType: optionalText(row["lessonType"]), WeekIndex: week, ExerciseClass: boolean(row["exerciseClass"]), StartUnit: a, EndUnit: b}, SourcePeriods: periods, DateText: text(row["date"]), SectionJwID: section, GroupJwID: group, RoomJwID: room, Teachers: []TeacherParticipation{}}
+	item := ScheduleBuild{
+		Schedule: Schedule{
+			Periods: count, Date: date(row.Date), Weekday: weekday,
+			StartTime: start, EndTime: end, Experiment: experiment,
+			CustomPlace: optionalText(row.CustomPlace), LessonType: optionalText(row.LessonType),
+			WeekIndex: week, ExerciseClass: boolean(row.ExerciseClass), StartUnit: a, EndUnit: b,
+		},
+		SourcePeriods: periods, DateText: text(row.Date), SectionJwID: section,
+		GroupJwID: group, RoomJwID: room, Teachers: []TeacherParticipation{},
+	}
 	if item.Date != nil {
 		*item.Date = item.Date.UTC()
 	}
@@ -116,6 +126,7 @@ func MapSchedule(row snapshot.Row, teacher, room *int64) ScheduleBuild {
 	}
 	return item
 }
+
 func mergeValue[T comparable](old, incoming *T, field string) (*T, error) {
 	if old == nil {
 		return incoming, nil
@@ -265,15 +276,15 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 	var group int64
 	byKey := make(map[scheduleIdentity]int, capacity)
 	result := make([]ScheduleBuild, 0, capacity)
-	err = source.EachScheduleIn(ctx, scan, func(row snapshot.Row) error {
-		section, ok := integer(row["lessonId"])
+	err = source.EachScheduleIn(ctx, scan, func(row *snapshot.ScheduleRow) error {
+		section, ok := integer(row.LessonID)
 		if !ok || !imported[section] {
 			return nil
 		}
 		if visit != nil {
-			next, _ := integer(row["semester_id"])
+			next, _ := integer(row.Semester)
 			if len(scan.SectionOrder) > 0 {
-				ordinal, ok := integer(row["sectionOrdinal"])
+				ordinal, ok := integer(row.SectionOrdinal)
 				if !ok || ordinal < 0 || ordinal >= int64(len(scan.SectionOrder)) || scan.SectionOrder[ordinal] != section {
 					return fmt.Errorf("unresolved schedule section order")
 				}
@@ -289,15 +300,15 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 			}
 			group = next
 		}
-		if _, ok := integer(row["scheduleGroupId"]); !ok {
+		if _, ok := integer(row.GroupID); !ok {
 			return fmt.Errorf("schedule has no group identity")
 		}
-		room := intPointer(row["nestedRoomId"])
+		room := intPointer(row.NestedRoomID)
 		if room == nil {
-			room = intPointer(row["roomId"])
+			room = intPointer(row.RoomID)
 		}
-		teacher := intPointer(row["teacherId"])
-		person := intPointer(row["personId"])
+		teacher := intPointer(row.TeacherID)
+		person := intPointer(row.PersonID)
 		if teacher == nil && person != nil {
 			if id, exists := people[personKey{section, *person}]; exists {
 				teacher = &id
