@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
@@ -70,17 +68,25 @@ func scheduleUnits(start, end int64) (int64, int64) {
 	}
 	return int64(a + 1), int64(b + 1)
 }
-func scheduleKey(section, group int64, date string, weekday, start, end int64, place *string, week int64, room *int64) string {
-	fields := []string{strconv.FormatInt(section, 10), strconv.FormatInt(group, 10), date, strconv.FormatInt(weekday, 10), strconv.FormatInt(start, 10), strconv.FormatInt(end, 10), "", strconv.FormatInt(week, 10), ""}
+
+// This key stays in memory. Persisted semester digests use DigestLine.
+type scheduleIdentity struct {
+	section, group, weekday, start, end, week, room int64
+	date, place                                     string
+	hasRoom                                         bool
+}
+
+func scheduleKey(section, group int64, date string, weekday, start, end int64, place *string, week int64, room *int64) scheduleIdentity {
+	key := scheduleIdentity{section: section, group: group, date: date, weekday: weekday, start: start, end: end, week: week}
 	if place != nil {
-		fields[6] = *place
+		key.place = *place
 	}
 	if room != nil {
-		fields[8] = strconv.FormatInt(*room, 10)
+		key.room, key.hasRoom = *room, true
 	}
-	return strings.Join(fields, "|")
+	return key
 }
-func (b ScheduleBuild) key() string {
+func (b ScheduleBuild) key() scheduleIdentity {
 	return scheduleKey(b.SectionJwID, b.GroupJwID, b.DateText, b.Weekday, b.StartTime, b.EndTime, b.CustomPlace, b.WeekIndex, b.RoomJwID)
 }
 func MapSchedule(row snapshot.Row, teacher, room *int64) ScheduleBuild {
@@ -103,8 +109,7 @@ func MapSchedule(row snapshot.Row, teacher, room *int64) ScheduleBuild {
 	}
 	item := ScheduleBuild{Schedule: Schedule{Periods: count, Date: date(row["date"]), Weekday: weekday, StartTime: start, EndTime: end, Experiment: experiment, CustomPlace: optionalText(row["customPlace"]), LessonType: optionalText(row["lessonType"]), WeekIndex: week, ExerciseClass: boolean(row["exerciseClass"]), StartUnit: a, EndUnit: b}, SourcePeriods: periods, DateText: text(row["date"]), SectionJwID: section, GroupJwID: group, RoomJwID: room, Teachers: []TeacherParticipation{}}
 	if item.Date != nil {
-		utc := item.Date.UTC()
-		item.Date = &utc
+		*item.Date = item.Date.UTC()
 	}
 	if teacher != nil {
 		item.Teachers = append(item.Teachers, TeacherParticipation{*teacher, periods, item.ExerciseClass})
@@ -258,7 +263,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 		capacity = min(capacity, 32768)
 	}
 	var group int64
-	byKey := make(map[string]int, capacity)
+	byKey := make(map[scheduleIdentity]int, capacity)
 	result := make([]ScheduleBuild, 0, capacity)
 	err = source.EachScheduleIn(ctx, scan, func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
@@ -284,7 +289,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 			}
 			group = next
 		}
-		if intPointer(row["scheduleGroupId"]) == nil {
+		if _, ok := integer(row["scheduleGroupId"]); !ok {
 			return fmt.Errorf("schedule has no group identity")
 		}
 		room := intPointer(row["nestedRoomId"])
@@ -336,7 +341,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 
 var scheduleColumns = []string{"periods", "date", "weekday", "startTime", "endTime", "experiment", "customPlace", "lessonType", "weekIndex", "exerciseClass", "startUnit", "endUnit", "roomId", "sectionId", "scheduleGroupId"}
 
-func (s Schedule) key() string {
+func (s Schedule) key() scheduleIdentity {
 	day := ""
 	if s.Date != nil {
 		day = s.Date.UTC().Format("2006-01-02")
@@ -386,7 +391,7 @@ func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][
 			return err
 		}
 	}
-	oldByKey := make(map[string]*Schedule, len(existing))
+	oldByKey := make(map[scheduleIdentity]*Schedule, len(existing))
 	var stale []int64
 	for i := range existing {
 		row := &existing[i]
@@ -397,8 +402,15 @@ func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][
 			oldByKey[key] = row
 		}
 	}
-	var inserts, updates []Schedule
-	var newLinks []scheduleLinks
+	var expected int
+	if w.emptyAtStart {
+		for _, id := range ids {
+			expected += len(bySection[id])
+		}
+	}
+	inserts := make([]Schedule, 0, expected)
+	newLinks := make([]scheduleLinks, 0, expected)
+	var updates []Schedule
 	currentLinks := make([]scheduleLinks, 0, len(existing))
 	for _, sectionID := range ids {
 		for _, i := range bySection[sectionID] {
@@ -485,6 +497,9 @@ func writeScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]i
 			}
 		}
 		var records []ScheduleTeacher
+		if !existing {
+			records = make([]ScheduleTeacher, 0, len(batch))
+		}
 		for _, slot := range batch {
 			for _, participant := range slot.teachers {
 				id, ok := teachers[participant.TeacherJwID]
