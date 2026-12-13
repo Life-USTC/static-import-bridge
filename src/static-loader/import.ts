@@ -452,7 +452,13 @@ async function importSnapshot(
     Bun.gc(true);
 
     await step(async function syncSchedules() {
-      for (const batch of chunks([...sectionMap], 500)) {
+      // The transaction holds the import lease. Each section belongs to a
+      // single batch, so earlier inserts cannot match a later batch.
+      const batchSize = 500;
+      const startsEmpty =
+        sectionMap.size > batchSize &&
+        (await tx.schedule.findFirst({ select: { id: true } })) === null;
+      for (const batch of chunks([...sectionMap], batchSize)) {
         await writeSchedules(
           tx,
           batch.flatMap(([id]) => plan!.schedules.takeRows(id)),
@@ -461,6 +467,7 @@ async function importSnapshot(
           roomMap,
           teacherMap,
           batch.map(([, id]) => id),
+          startsEmpty,
         );
       }
     });

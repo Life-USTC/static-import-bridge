@@ -14,6 +14,8 @@ The [worker integration test](tests/integration/pipeline.test.ts) compares [sani
 
 The importer runs Bun in low-memory mode. It keeps official profiles compressed until they are needed, preserving the original JSON text and import digests. It releases them before writing teacher relationships. The teacher scan reads five identity fields from each schedule row. New section links and teacher assignments are inserted in batches of up to 128 rows.
 
+The worker reconciles schedules in batches of up to 500 sections. For a fresh database it checks once under the import lease that the schedule table is empty. Each section belongs to one batch, so subsequent batches can skip reading earlier inserts. If any schedule exists, every batch reconciles existing rows and teacher links.
+
 Before downloading a new generation, the worker reserves its declared size in a 2 GiB cache budget. It removes interrupted downloads and evicts older snapshots as needed. The active snapshot and its compressed retry copy take precedence over the budget. Standalone CLI imports leave other cached generations in place.
 
 The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
