@@ -57,7 +57,7 @@ func TestScheduleKeyAndDates(t *testing.T) {
 		t.Fatal("missing rooms and empty place names have different identity rules")
 	}
 	for _, input := range []string{"2026-01-03", "2026-01-03 00:00:00", "2026-01-03T08:00:00+08:00"} {
-		slot := MapSchedule(snapshot.Row{"date": input}, nil, nil)
+		slot := MapSchedule(&snapshot.ScheduleRow{Date: input}, nil, nil)
 		if slot.Date == nil || slot.Date.Format("2006-01-02T15:04:05Z07:00") != "2026-01-03T00:00:00Z" || slot.DateText != input {
 			t.Fatalf("lost source date or UTC instant for %q", input)
 		}
@@ -65,11 +65,15 @@ func TestScheduleKeyAndDates(t *testing.T) {
 }
 
 func TestScheduleMergeAndParticipantConflicts(t *testing.T) {
-	row := snapshot.Row{"lessonId": int64(1), "scheduleGroupId": int64(2), "date": "2026-12-03", "weekday": int64(4), "startTime": int64(750), "endTime": int64(925), "weekIndex": int64(1), "periods": 1.5, "exerciseClass": int64(0)}
+	row := &snapshot.ScheduleRow{
+		LessonID: int64(1), GroupID: int64(2), Date: "2026-12-03", Weekday: int64(4),
+		StartTime: int64(750), EndTime: int64(925), WeekIndex: int64(1),
+		Periods: 1.5, ExerciseClass: int64(0),
+	}
 	a, b := int64(10), int64(20)
 	merged := MapSchedule(row, &a, nil)
-	row["periods"] = 2.5
-	row["exerciseClass"] = int64(1)
+	row.Periods = 2.5
+	row.ExerciseClass = int64(1)
 	if err := MergeSchedule(&merged, MapSchedule(row, &b, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +83,13 @@ func TestScheduleMergeAndParticipantConflicts(t *testing.T) {
 	if err := MergeSchedule(&merged, MapSchedule(row, &a, nil)); err == nil {
 		t.Fatal("conflicting teacher periods accepted")
 	}
-	row["periods"] = 1.5
-	row["exerciseClass"] = int64(0)
-	row["lessonType"] = "type"
+	row.Periods = 1.5
+	row.ExerciseClass = int64(0)
+	row.LessonType = "type"
 	if err := MergeSchedule(&merged, MapSchedule(row, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
-	row["lessonType"] = "conflict"
+	row.LessonType = "conflict"
 	if err := MergeSchedule(&merged, MapSchedule(row, nil, nil)); err == nil {
 		t.Fatal("conflicting lesson type accepted")
 	}
@@ -160,12 +164,9 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList VALUES
 				t.Fatalf("missing teacher in included lesson: %v", err)
 			}
 			var selected []int64
-			if err := source.EachScheduleIn(t.Context(), snapshot.ScheduleScan{Terms: []int64{2}}, func(row snapshot.Row) error {
-				if _, found := row["personName"]; found {
-					t.Fatal("copied unrelated teacher text in the slot projection")
-				}
-				selected = append(selected, row["store_id"].(int64))
-				if tc.name == "nested" && row["store_id"] == int64(30) && row["nestedRoomId"] != int64(6) {
+			if err := source.EachScheduleIn(t.Context(), snapshot.ScheduleScan{Terms: []int64{2}}, func(row *snapshot.ScheduleRow) error {
+				selected = append(selected, row.StoreID.(int64))
+				if tc.name == "nested" && row.StoreID == int64(30) && row.NestedRoomID != int64(6) {
 					t.Fatalf("incorrect room after term filter: %+v", row)
 				}
 				return nil
@@ -173,12 +174,12 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList VALUES
 				t.Fatalf("selected semester: %v %v", selected, err)
 			}
 			stop := errors.New("stop")
-			if err := source.EachSchedule(t.Context(), func(snapshot.Row) error { return stop }); !errors.Is(err, stop) {
+			if err := source.EachSchedule(t.Context(), func(*snapshot.ScheduleRow) error { return stop }); !errors.Is(err, stop) {
 				t.Fatalf("callback error: %v", err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if err := source.EachSchedule(ctx, func(snapshot.Row) error { return nil }); !errors.Is(err, context.Canceled) {
+			if err := source.EachSchedule(ctx, func(*snapshot.ScheduleRow) error { return nil }); !errors.Is(err, context.Canceled) {
 				t.Fatalf("cancelled query: %v", err)
 			}
 		})

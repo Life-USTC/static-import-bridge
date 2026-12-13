@@ -170,7 +170,7 @@ func publish(ctx context.Context, dir, path string, reader io.Reader, a Artifact
 	hash := sha256.New()
 	// Bound both downloads and gzip expansion to the declared artifact size.
 	limited := io.LimitReader(contextReader{ctx, reader}, a.Size+1)
-	n, err := io.CopyBuffer(io.MultiWriter(file, hash), limited, make([]byte, 256<<10))
+	n, err := io.CopyBuffer(io.MultiWriter(artifactWriter(file), hash), limited, make([]byte, 256<<10))
 	if err != nil {
 		return err
 	}
