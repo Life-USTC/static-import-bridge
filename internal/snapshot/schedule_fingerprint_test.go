@@ -76,8 +76,16 @@ func TestScheduleFingerprints(t *testing.T) {
 	}
 	// SQLite 3.55 rejects adding a rowid alias via ALTER TABLE. Older
 	// snapshots can still declare one when the table is created.
-	exec("DROP TABLE " + ScheduleTable + "; CREATE TABLE " + ScheduleTable +
-		"(store_id INTEGER PRIMARY KEY, semester_id, _RoWiD_ INTEGER); INSERT INTO " + ScheduleTable + " VALUES(1,1,42)")
+	recreate := func(column string) {
+		t.Helper()
+		exec("DROP TABLE " + ScheduleTable + "; CREATE TABLE " + ScheduleTable +
+			"(store_id INTEGER PRIMARY KEY, semester_id, " + column + " INTEGER); INSERT INTO " + ScheduleTable + " VALUES(1,1,42)")
+	}
+	recreate("source_id")
+	if ordinary := keys(); len(ordinary) != 1 || ordinary[1] == "" {
+		t.Fatal("ordinary single-row table should be reusable")
+	}
+	recreate("_RoWiD_")
 	if keys() != nil {
 		t.Fatal("shadowed row identity reused")
 	}
