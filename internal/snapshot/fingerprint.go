@@ -85,9 +85,13 @@ func (d *Database) tableFingerprints(ctx context.Context) (Fingerprints, error) 
 	if size < 512 || size > 65536 {
 		return nil, errors.New("unknown SQLite page size")
 	}
-	hashes := make(map[string]hash.Hash)
+	type sourceTable struct {
+		name    string
+		digest  hash.Hash
+		sawRoot bool
+	}
+	byRoot := make(map[int64]*sourceTable, len(tables))
 	var names []string
-	missing := map[string]bool{}
 	for _, table := range tables {
 		if table.Type != "table" || table.Root < 1 {
 			return nil, errors.New("unsupported SQLite source layout")
@@ -95,19 +99,28 @@ func (d *Database) tableFingerprints(ctx context.Context) (Fingerprints, error) 
 		if table.Name == "metadata" {
 			continue
 		}
+		if byRoot[table.Root] != nil {
+			return nil, errors.New("duplicate SQLite table root")
+		}
 		h := sha256.New()
-		hashes[table.Name] = h
+		byRoot[table.Root] = &sourceTable{name: table.Name, digest: h}
 		fmt.Fprintln(h, size, encoding)
 		if err := json.NewEncoder(h).Encode(table); err != nil {
 			return nil, err
 		}
 		names = append(names, table.Name)
-		missing[table.Name] = true
 	}
 	if len(names) == 0 {
 		return nil, errors.New("no source tables")
 	}
-	pages, err := db.Raw("SELECT name,pageno FROM main.dbstat('main') WHERE name IN ? ORDER BY pageno", names).Rows()
+	// Resolve each table name once in SQLite. Only two integers cross the
+	// driver boundary for each page, including overflow pages.
+	pages, err := db.Raw(`
+		SELECT s.rootpage, p.pageno
+		FROM sqlite_schema AS s
+		CROSS JOIN main.dbstat('main') AS p
+		WHERE p.name = s.name AND s.type = 'table' AND s.name IN ?
+		ORDER BY p.pageno`, names).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -121,56 +134,79 @@ func (d *Database) tableFingerprints(ctx context.Context) (Fingerprints, error) 
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, 1024*1024)
+	window := pageWindow{file: file, size: info.Size(), data: make([]byte, 0, 1<<20)}
 	var first, last int64
-	var current string
+	var current *sourceTable
 	flush := func() error {
-		if first == 0 {
+		if current == nil {
 			return nil
 		}
-		h := hashes[current]
-		fmt.Fprintln(h, first, last)
-		start, length := (first-1)*size, (last-first+1)*size
-		pageReader := io.NewSectionReader(file, start, length)
-		copied, err := io.CopyBuffer(h, contextReader{ctx, pageReader}, buf)
-		if err != nil {
-			return err
-		}
-		if copied != length {
-			return io.ErrUnexpectedEOF
-		}
-		return nil
+		fmt.Fprintln(current.digest, first, last)
+		return window.hashRange(ctx, current.digest, (first-1)*size, last*size)
 	}
+	var root, page int64
 	for pages.Next() {
-		var name string
-		var page int64
-		if err := pages.Scan(&name, &page); err != nil {
+		if err := pages.Scan(&root, &page); err != nil {
 			return nil, err
 		}
-		if hashes[name] == nil || page <= last || page > info.Size()/size {
+		table := byRoot[root]
+		if table == nil || page <= last || page > info.Size()/size {
 			return nil, errors.New("invalid SQLite page sequence")
 		}
-		if first == 0 || page != last+1 || name != current {
+		if page != last+1 || table != current {
 			if err := flush(); err != nil {
 				return nil, err
 			}
-			current, first = name, page
+			current, first = table, page
 		}
 		last = page
-		delete(missing, name)
+		if page == root {
+			table.sawRoot = true
+		}
 	}
 	if err := pages.Err(); err != nil {
 		return nil, err
 	}
-	if len(missing) > 0 {
-		return nil, errors.New("incomplete SQLite page inventory")
-	}
 	if err := flush(); err != nil {
 		return nil, err
 	}
-	result := make(Fingerprints, len(hashes))
-	for name, h := range hashes {
-		result[name] = hex.EncodeToString(h.Sum(nil))
+	result := make(Fingerprints, len(byRoot))
+	for _, table := range byRoot {
+		if !table.sawRoot {
+			return nil, errors.New("incomplete SQLite page inventory")
+		}
+		result[table.name] = hex.EncodeToString(table.digest.Sum(nil))
 	}
 	return result, nil
+}
+
+// The inventory visits physical pages in order. Read nearby ranges together
+// even across table boundaries, but hash only the bytes owned by each range.
+type pageWindow struct {
+	file  io.ReaderAt
+	size  int64
+	start int64
+	data  []byte
+}
+
+func (w *pageWindow) hashRange(ctx context.Context, h hash.Hash, offset, end int64) error {
+	if offset < w.start || offset >= end || end > w.size || cap(w.data) == 0 {
+		return errors.New("invalid SQLite byte range")
+	}
+	for offset < end {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if offset >= w.start+int64(len(w.data)) {
+			w.start = offset
+			w.data = w.data[:min(int64(cap(w.data)), w.size-offset)]
+			if _, err := w.file.ReadAt(w.data, offset); err != nil {
+				return err
+			}
+		}
+		stop := min(end, w.start+int64(len(w.data)))
+		h.Write(w.data[offset-w.start : stop-w.start])
+		offset = stop
+	}
+	return ctx.Err()
 }
