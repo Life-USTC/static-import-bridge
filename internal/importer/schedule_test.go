@@ -14,8 +14,8 @@ import (
 func TestScheduleWriteOrderAcrossSemestersAndEmptyBatches(t *testing.T) {
 	path := academicFixture(t, `
 INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
- (store_id,semester_id,lessonId,scheduleGroupId,weekday) VALUES
- (80,407,'1e2',702,3),(60,407,100,702,2),(10,399,99,703,4);
+ (store_id,semester_id,lessonId,scheduleGroupId,weekday,teacherId) VALUES
+ (80,407,'0100',702,3,45),(60,407,100,702,2,46),(10,399,99,703,4,47);
 `)
 	source, err := snapshot.OpenDatabase(path)
 	if err != nil {
@@ -31,7 +31,8 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
 	order[0], order[1], order[len(order)-1] = 100, 101, 99
 	scan := snapshot.ScheduleScan{SectionOrder: order, Terms: []int64{399, 401, 407}}
 	var batches, weekdays []int64
-	_, _, err = readSchedules(t.Context(), source, map[int64]bool{99: true, 100: true, 101: true}, scan, func(index int64, rows []ScheduleBuild) error {
+	included := map[int64]bool{99: true, 100: true, 101: true}
+	_, _, err = readSchedules(t.Context(), source, included, scan, func(index int64, rows []ScheduleBuild) error {
 		batches = append(batches, index)
 		for _, row := range rows {
 			weekdays = append(weekdays, row.Weekday)
@@ -40,6 +41,11 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
 	})
 	if err != nil || !slices.Equal(batches, []int64{0, 2}) || !slices.Equal(weekdays, []int64{2, 3, 1, 4}) {
 		t.Fatalf("batches %v, slot order %v: %v", batches, weekdays, err)
+	}
+	_, pairs, err := LoadSchedules(t.Context(), source, included)
+	want := []SectionTeacherPair{{99, 47}, {100, 46}, {100, 45}, {101, 301}}
+	if err != nil || !slices.Equal(pairs, want) {
+		t.Fatalf("section-teacher identities %+v, want %+v: %v", pairs, want, err)
 	}
 }
 

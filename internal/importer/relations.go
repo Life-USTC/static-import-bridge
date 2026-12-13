@@ -292,7 +292,9 @@ func WriteSectionTeachers(tx *gorm.DB, pairs []SectionTeacherPair, sections, tea
 			return err
 		}
 		for _, row := range old {
-			wanted := desired[[2]int64{row.SectionID, row.TeacherID}]
+			key := [2]int64{row.SectionID, row.TeacherID}
+			wanted := desired[key]
+			delete(desired, key)
 			if wanted && row.RetiredAt != nil {
 				restore = append(restore, row.ID)
 			} else if !wanted && inScope[row.SectionID] && row.RetiredAt == nil {
@@ -310,9 +312,13 @@ func WriteSectionTeachers(tx *gorm.DB, pairs []SectionTeacherPair, sections, tea
 			}
 		}
 	}
-	records := make([]SectionTeacher, 0, len(resolved))
+	// Existing links keep their original comment target. Trying to insert them
+	// with ON CONFLICT would still consume sequence values on every replay.
+	records := make([]SectionTeacher, 0, len(desired))
 	for _, pair := range resolved {
-		records = append(records, SectionTeacher{SectionID: pair.A, TeacherID: pair.B, CreatedAt: now, UpdatedAt: now})
+		if desired[[2]int64{pair.A, pair.B}] {
+			records = append(records, SectionTeacher{SectionID: pair.A, TeacherID: pair.B, CreatedAt: now, UpdatedAt: now})
+		}
 	}
 	if len(records) > 0 {
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&records, 500).Error

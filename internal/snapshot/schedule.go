@@ -56,17 +56,15 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 	const term = "COALESCE(CAST(slot.semester_id AS INTEGER), 0)"
 	slots := db.Table(ScheduleTable + " AS slot")
 	if len(scan.SectionOrder) > 0 {
-		// Materialize one small lookup from a single bind parameter. This
-		// leaves the read-only snapshot untouched and avoids a scan per batch.
+		// Group the bound IDs into one lookup per lesson. SQLite can index
+		// this relation for the join instead of rescanning it for every slot.
 		order, err := json.Marshal(scan.SectionOrder)
 		if err != nil {
 			return err
 		}
 		slots = slots.Joins(`LEFT JOIN (
-			WITH ids AS MATERIALIZED (
-				SELECT CAST(key AS INTEGER) AS ordinal, CAST(value AS INTEGER) AS lesson
-				FROM json_each(?)
-			) SELECT * FROM ids
+			SELECT MIN(key) AS ordinal, CAST(value AS INTEGER) AS lesson
+			FROM json_each(?) GROUP BY lesson
 		) AS position ON position.lesson = CAST(CAST(slot.lessonId AS NUMERIC) AS INTEGER)`, string(order)).
 			Order("position.ordinal")
 		projection += ", position.ordinal AS sectionOrdinal"

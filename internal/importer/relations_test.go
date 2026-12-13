@@ -96,6 +96,15 @@ func TestPostgresRelationScope(t *testing.T) {
 		if err = WriteSectionTeachers(tx, pairs, sectionIDs, teachers, mapValues(sectionIDs)); err != nil {
 			return err
 		}
+		var original SectionTeacher
+		if err = tx.Where(`"sectionId" = ?`, sections[0].ID).First(&original).Error; err != nil {
+			return err
+		}
+		const sequence = `SELECT currval(pg_get_serial_sequence('"SectionTeacher"', 'id'))`
+		var before, after int64
+		if err = tx.Raw(sequence).Scan(&before).Error; err != nil {
+			return err
+		}
 		if err = WriteSectionTeachers(tx, nil, sectionIDs, teachers, []int64{sections[0].ID}); err != nil {
 			return err
 		}
@@ -112,6 +121,19 @@ func TestPostgresRelationScope(t *testing.T) {
 		}
 		if count != 1 {
 			t.Fatal("out-of-scope legacy link deleted")
+		}
+		if err = WriteSectionTeachers(tx, pairs, sectionIDs, teachers, mapValues(sectionIDs)); err != nil {
+			return err
+		}
+		var restored SectionTeacher
+		if err = tx.Where(`"sectionId" = ?`, sections[0].ID).First(&restored).Error; err != nil {
+			return err
+		}
+		if err = tx.Raw(sequence).Scan(&after).Error; err != nil {
+			return err
+		}
+		if restored.ID != original.ID || restored.RetiredAt != nil || before != after {
+			t.Fatalf("changed the comment target or consumed another ID on replay: %d/%d, %d/%d", original.ID, restored.ID, before, after)
 		}
 		classes, err := UpsertAdminClasses(tx, []AdminClass{{JwID: 905, NameCN: "relation class"}})
 		if err != nil {

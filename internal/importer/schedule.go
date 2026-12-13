@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
@@ -305,7 +306,12 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 		}
 		result = nil
 	}
-	// Preserve the plan order with schedule participants before assignment-only teachers.
+	// The original source visits lessons in ascending ID order. Preserve the
+	// first appearance of each teacher within a lesson for SectionTeacher IDs
+	// used as comment targets. Assignment-only teachers follow participants.
+	slices.SortStableFunc(pairs, func(a, b SectionTeacherPair) int {
+		return cmp.Compare(a.SectionJwID, b.SectionJwID)
+	})
 	for _, pair := range assignmentPairs {
 		addPair(pair.SectionJwID, pair.TeacherJwID)
 	}
