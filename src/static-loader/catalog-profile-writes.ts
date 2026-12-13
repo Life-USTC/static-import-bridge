@@ -5,19 +5,35 @@ import { chunks } from "./database-writes";
 /** Aliases and codes owned by a different course cannot claim a new identity. */
 export async function findOfficialCourseConflicts(
   tx: Prisma.TransactionClient,
-  profiles: CatalogProfiles,
+  courses: Pick<CatalogProfiles["courses"][number], "jwId" | "code">[],
 ) {
   const conflicts = new Set<number>();
-  for (const batch of chunks(profiles.courses, 500)) {
-    const keys = batch.map(
-      ({ jwId, code }) => Prisma.sql`(${jwId}::int, ${code}::text)`,
-    );
-    const rows = await tx.$queryRaw<{ jwId: number }[]>`
-      SELECT p.id AS "jwId" FROM (VALUES ${Prisma.join(keys)}) AS p(id, code)
-      WHERE EXISTS (SELECT FROM "CourseAlias" WHERE "jwId" = p.id)
-         OR EXISTS (SELECT FROM "Course" WHERE code = p.code AND "jwId" <> p.id)
-    `;
-    for (const { jwId } of rows) conflicts.add(jwId);
+  for (const batch of chunks(courses, 500)) {
+    const aliases = await tx.courseAlias.findMany({
+      where: { jwId: { in: batch.map(({ jwId }) => jwId) } },
+      select: { jwId: true },
+    });
+    for (const { jwId } of aliases) conflicts.add(jwId);
+    const rows = await tx.course.findMany({
+      where: { code: { in: [...new Set(batch.map(({ code }) => code))] } },
+      select: { jwId: true, code: true },
+    });
+    const ownerByCode = new Map<string, number>();
+    const duplicatedCodes = new Set<string>();
+    for (const { jwId, code } of rows) {
+      const owner = ownerByCode.get(code);
+      if (owner !== undefined && owner !== jwId) duplicatedCodes.add(code);
+      ownerByCode.set(code, jwId);
+    }
+    for (const { jwId, code } of batch) {
+      const owner = ownerByCode.get(code);
+      if (
+        duplicatedCodes.has(code) ||
+        (owner !== undefined && owner !== jwId)
+      ) {
+        conflicts.add(jwId);
+      }
+    }
   }
   return conflicts;
 }
@@ -56,19 +72,29 @@ export async function upsertOfficialProfiles(
     sectionIdentityConflicts: profiles.sectionIdentityConflicts,
     sectionMissing: 0,
   };
+  let processed = 0;
   const courses = profiles.courses.filter(({ jwId }) => !conflicts.has(jwId));
   for (const batch of chunks(courses, 250)) {
-    const values = batch.map(
-      ({ jwId, payloadJson }) =>
-        Prisma.sql`(${jwId}::int, ${payloadJson}::jsonb)`,
-    );
+    if (processed >= 2000) {
+      Bun.gc(true);
+      processed = 0;
+    }
+    processed += batch.length;
+    // Each payload is already validated JSON. Send it once as a bound
+    // recordset, without escaping every document into another JSON string.
+    const input =
+      "[" +
+      batch
+        .map(({ jwId, payloadJson }) => `[${jwId},${payloadJson}]`)
+        .join(",") +
+      "]";
     const counts = await writeMatchedProfiles(
       tx,
       "Course",
       Prisma.sql`
-      SELECT c.id, p.payload, false AS conflict
-      FROM (VALUES ${Prisma.join(values)}) AS p(jw_id, payload)
-      LEFT JOIN "Course" c ON c."jwId" = p.jw_id
+      SELECT c.id, p.row->1 AS payload, false AS conflict
+      FROM jsonb_array_elements(${input}::jsonb) AS p(row)
+      LEFT JOIN "Course" c ON c."jwId" = (p.row->>0)::int
     `,
     );
     stats.courses += counts.matched;
@@ -76,22 +102,32 @@ export async function upsertOfficialProfiles(
   }
   // Class codes can be reused; attach profiles by school ID and verify their parents.
   for (const batch of chunks(profiles.sections, 250)) {
-    const values = batch.map(
-      ({ jwId, courseJwId, semesterJwId, payloadJson }) =>
-        Prisma.sql`(${jwId}::int, ${courseJwId}::int, ${semesterJwId}::int, ${payloadJson}::jsonb)`,
-    );
+    if (processed >= 2000) {
+      Bun.gc(true);
+      processed = 0;
+    }
+    processed += batch.length;
+    const input =
+      "[" +
+      batch
+        .map(
+          ({ jwId, courseJwId, semesterJwId, payloadJson }) =>
+            `[${jwId},${courseJwId},${semesterJwId},${payloadJson}]`,
+        )
+        .join(",") +
+      "]";
     const counts = await writeMatchedProfiles(
       tx,
       "Section",
       Prisma.sql`
-      SELECT s.id, p.payload,
+      SELECT s.id, p.row->3 AS payload,
         (s.id IS NOT NULL AND (
           s."courseId" IS DISTINCT FROM c.id OR term.id IS NULL OR s."semesterId" IS DISTINCT FROM term.id
         )) AS conflict
-      FROM (VALUES ${Prisma.join(values)}) AS p(jw_id, course_id, semester_id, payload)
-      LEFT JOIN "Section" s ON s."jwId" = p.jw_id
-      LEFT JOIN "Semester" term ON term."jwId" = p.semester_id
-      LEFT JOIN "Course" c ON c."jwId" = p.course_id
+      FROM jsonb_array_elements(${input}::jsonb) AS p(row)
+      LEFT JOIN "Section" s ON s."jwId" = (p.row->>0)::int
+      LEFT JOIN "Course" c ON c."jwId" = (p.row->>1)::int
+      LEFT JOIN "Semester" term ON term."jwId" = (p.row->>2)::int
     `,
     );
     stats.sections += counts.matched;

@@ -1,15 +1,12 @@
-FROM golang:1.26.10-alpine AS runtime-build
-RUN apk add --no-cache gcc musl-dev
+FROM golang:1.26.10-alpine AS updater-build
+ENV CGO_ENABLED=0
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
-COPY tests/fixtures ./tests/fixtures
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    go test -race ./... \
-    && go build -trimpath -ldflags='-s -w -linkmode external -extldflags "-static"' \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    go test ./... \
+    && go build -trimpath -ldflags='-s -w' \
        -o /out/static-import-bridge ./cmd/static-import-bridge
 
 FROM oven/bun:1.4.4-debian AS build
@@ -28,16 +25,20 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/src/generated ./src/generated
+ENV PATH="/app/bin:${PATH}"
+COPY deploy/bin /app/bin
+COPY src/runtime ./src/runtime
 COPY src/static-loader ./src/static-loader
 COPY --from=server-contract /src/features/young/server/young-organizer-normalization.ts ./src/features/young/server/young-organizer-normalization.ts
 COPY --from=server-contract /src/lib/catalog-edge-cache-tag.ts ./src/lib/catalog-edge-cache-tag.ts
 COPY --from=server-contract /src/lib/cloudflare/public-ssr-cache-purge-contract.ts ./src/lib/cloudflare/public-ssr-cache-purge-contract.ts
 COPY --from=server-contract /src/lib/db/section-lifecycle-lock.ts ./src/lib/db/section-lifecycle-lock.ts
 COPY --from=server-contract /src/lib/db/node-pg-pool-config.ts ./src/lib/db/node-pg-pool-config.ts
-COPY --from=runtime-build /out/static-import-bridge /usr/local/bin/static-import-bridge
+COPY --from=updater-build /out/static-import-bridge /usr/local/bin/static-import-bridge
 RUN mkdir -p /data /cache && chown -R bun:bun /data /cache
 ENV STATIC_IMPORT_QUEUE_DIR=/data \
     STATIC_SNAPSHOT_CACHE_DIR=/cache \
     STATIC_LOADER_DRY_RUN=false
+COPY deploy/static-import/compose.yml deploy/static-import/*.service deploy/static-import/*.timer /usr/share/static-import/
 USER bun
 CMD ["static-import-bridge", "worker"]

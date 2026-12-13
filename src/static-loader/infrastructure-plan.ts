@@ -1,7 +1,6 @@
 import { selectLatestAdminClasses } from "./admin-class-selection";
 import { selectCampuses } from "./campus-selection";
 import {
-  type AdminClassBuild,
   firstChild,
   mapAdminClass,
   mapBuilding,
@@ -19,44 +18,17 @@ import { asInt, type SnapshotRow } from "./snapshot-values";
 
 export function loadScheduleInfrastructure(snapshot: Snapshot) {
   function* roomOccurrences(): Generator<RoomOccurrence> {
-    const roomTable = "jw_ws_schedule_table_datum_result_scheduleList_room";
-    for (const tables of snapshot.iterateSemesterTables([
-      roomTable,
-      `${roomTable}_building`,
-      `${roomTable}_building_campus`,
-      `${roomTable}_roomType`,
-    ])) {
-      const buildings = snapshot.groupByParent(
-        tables.get(`${roomTable}_building`) ?? [],
-      );
-      const campuses = snapshot.groupByParent(
-        tables.get(`${roomTable}_building_campus`) ?? [],
-      );
-      const roomTypes = snapshot.groupByParent(
-        tables.get(`${roomTable}_roomType`) ?? [],
-      );
-      for (const row of tables.get(roomTable) ?? []) {
-        const parentId = asInt(row.store_id);
-        if (parentId == null) continue;
-        const buildingRow = firstChild(buildings, parentId);
-        const roomTypeRow = firstChild(roomTypes, parentId);
-        const room = mapRoom(row, buildingRow, roomTypeRow);
-        if (room == null) continue;
-        const campusRow = firstChild(
-          campuses,
-          asInt(buildingRow?.store_id) ?? -1,
-        );
-        yield {
-          semesterCode: asInt(row.semester_id) ?? 0,
-          room,
-          building:
-            buildingRow == null
-              ? undefined
-              : mapBuilding(buildingRow, campusRow),
-          campus: campusRow == null ? undefined : mapCampus(campusRow),
-          roomType: roomTypeRow == null ? undefined : mapRoomType(roomTypeRow),
-        };
-      }
+    for (const source of snapshot.iterateRoomHierarchy()) {
+      const room = mapRoom(source.room, source.building, source.roomType);
+      if (!room) continue;
+      yield {
+        semesterCode: source.semester,
+        room,
+        building:
+          source.building && mapBuilding(source.building, source.campus),
+        campus: source.campus && mapCampus(source.campus),
+        roomType: source.roomType && mapRoomType(source.roomType),
+      };
     }
   }
   const {
@@ -77,11 +49,12 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
   );
 
   const scheduleLessonByJwId = new Map<number, SnapshotRow>();
-  for (const row of snapshot.queryAll(
+  for (const row of snapshot.iterateAll(
     "jw_ws_schedule_table_datum_result_lessonList",
   )) {
     const jwId = asInt(row.id);
-    if (jwId != null) scheduleLessonByJwId.set(jwId, row);
+    if (jwId != null)
+      scheduleLessonByJwId.set(jwId, { campusId: row.campusId });
   }
   const catalogCampuses = snapshot.queryGrouped(
     "catalog_teach_lesson_list_for_teach_campus",
@@ -105,17 +78,14 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
     }
   }
 
-  const adminClassOccurrences: Array<{
-    semesterCode: number;
-    adminClass: AdminClassBuild;
-  }> = [];
-  for (const row of snapshot.queryAll(
-    "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
-  )) {
-    const adminClass = mapAdminClass(row);
-    const semesterCode = asInt(row.semester_id);
-    if (adminClass != null && semesterCode != null) {
-      adminClassOccurrences.push({ semesterCode, adminClass });
+  function* adminClasses() {
+    for (const row of snapshot.iterateAll(
+      "jw_ws_schedule_table_datum_result_lessonList_adminclasses",
+    )) {
+      const adminClass = mapAdminClass(row);
+      const semesterCode = asInt(row.semester_id);
+      if (adminClass && semesterCode != null)
+        yield { semesterCode, adminClass };
     }
   }
 
@@ -124,6 +94,6 @@ export function loadScheduleInfrastructure(snapshot: Snapshot) {
     roomTypes: selectedRoomTypes,
     buildings: selectedBuildings,
     rooms,
-    adminClasses: selectLatestAdminClasses(adminClassOccurrences),
+    adminClasses: selectLatestAdminClasses(adminClasses()),
   };
 }

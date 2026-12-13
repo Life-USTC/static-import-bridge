@@ -6,7 +6,7 @@ export type AdminClassOccurrence = {
 };
 
 export function selectLatestAdminClasses(
-  occurrences: readonly AdminClassOccurrence[],
+  occurrences: Iterable<AdminClassOccurrence>,
 ): AdminClassBuild[] {
   const byJwId = new Map<number, AdminClassOccurrence>();
   for (const occurrence of occurrences) {

@@ -3,9 +3,8 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,10 +12,6 @@ import (
 func TestUpdateRetentionAndFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{true: "failed update", false: "successful and unchanged updates"}[fail], func(t *testing.T) {
-			state := filepath.Join(t.TempDir(), "previous-images.json")
-			if err := os.WriteFile(state, []byte(`["previous"]`), 0600); err != nil {
-				t.Fatal(err)
-			}
 			current := "old"
 			var removed []string
 			docker := func(args ...string) ([]byte, error) {
@@ -37,6 +32,9 @@ func TestUpdateRetentionAndFailure(t *testing.T) {
 					}
 					return json.Marshal(rows)
 				case "compose":
+					if !slices.Contains(args, "--no-build") || !slices.Contains(args, "--wait") {
+						t.Fatalf("expected a pull-only deployment with health verification: %v", args)
+					}
 					if fail {
 						return nil, errors.New("unhealthy update")
 					}
@@ -66,30 +64,25 @@ func TestUpdateRetentionAndFailure(t *testing.T) {
 				t.Fatalf("unexpected docker call %v", args)
 				return nil, nil
 			}
-			err := Update(docker, state)
+			err := Update(docker)
 			if fail {
 				if err == nil || len(removed) > 0 {
 					t.Fatalf("failure pruned: %v %v", err, removed)
-				}
-				data, _ := os.ReadFile(state)
-				if string(data) != `["previous"]` {
-					t.Fatal("rollback changed")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = Update(docker, state); err != nil {
+			if err = Update(docker); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{imageRepository + ":stale", "dangling", imageRepository + ":stale", "dangling"}
+			want := []string{
+				imageRepository + ":old", imageRepository + ":stale", "dangling",
+				imageRepository + ":old", imageRepository + ":stale", "dangling",
+			}
 			if !reflect.DeepEqual(removed, want) {
 				t.Fatalf("removed %v", removed)
-			}
-			data, err := os.ReadFile(state)
-			if err != nil || strings.TrimSpace(string(data)) != `["old"]` {
-				t.Fatalf("rollback %s %v", data, err)
 			}
 		})
 	}

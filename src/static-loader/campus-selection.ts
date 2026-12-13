@@ -9,27 +9,27 @@ export type CampusOccurrence = {
 export function selectCampuses(
   occurrences: readonly CampusOccurrence[],
 ): CampusBuild[] {
-  const byJwId = new Map<number, CampusOccurrence[]>();
+  const byJwId = new Map<number, Map<string, CampusOccurrence>>();
   for (const occurrence of occurrences) {
-    const group = byJwId.get(occurrence.campus.jwId) ?? [];
-    const conflicting = group.find(
-      (existing) =>
-        existing.semesterCode === occurrence.semesterCode &&
-        existing.source === occurrence.source &&
-        JSON.stringify(existing.campus) !== JSON.stringify(occurrence.campus),
-    );
-    if (conflicting != null) {
+    const group =
+      byJwId.get(occurrence.campus.jwId) ?? new Map<string, CampusOccurrence>();
+    const key = occurrence.semesterCode + ":" + occurrence.source;
+    const existing = group.get(key);
+    if (
+      existing &&
+      JSON.stringify(existing.campus) !== JSON.stringify(occurrence.campus)
+    ) {
       throw new Error(
         `Campus jwId ${occurrence.campus.jwId} has conflicting ${occurrence.source} metadata in semester ${occurrence.semesterCode}`,
       );
     }
-    group.push(occurrence);
+    group.set(key, occurrence);
     byJwId.set(occurrence.campus.jwId, group);
   }
   return [...byJwId]
     .sort(([left], [right]) => left - right)
     .map(([jwId, group]) => {
-      const sorted = [...group].sort(
+      const sorted = [...group.values()].sort(
         (left, right) =>
           right.semesterCode - left.semesterCode ||
           sourcePriority(right.source) - sourcePriority(left.source) ||

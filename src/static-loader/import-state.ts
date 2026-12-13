@@ -5,7 +5,7 @@ const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 // Increment whenever mapper semantics change and existing imported rows must be
 // rebuilt even when the source snapshot itself is unchanged.
-export const STATIC_IMPORT_TRANSFORM_REVISION = 9;
+export const STATIC_IMPORT_TRANSFORM_REVISION = 11;
 
 type StaticImportStateTransaction = {
   staticImportState: Pick<
@@ -64,6 +64,9 @@ export async function assertStaticImportStateAllowsSnapshot(
     throw new Error(
       `Refusing to import snapshot generated at ${input.observedAt.toISOString()} because the last committed snapshot was generated at ${current.snapshotGeneratedAt.toISOString()}`,
     );
+  }
+  if (input.snapshotSha256 === current.snapshotSha256 && incomingTime !== currentTime) {
+    throw new Error("Snapshot generation differs from the committed identity for this SHA-256");
   }
   if (
     incomingTime === currentTime &&

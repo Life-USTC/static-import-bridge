@@ -1,5 +1,5 @@
 import type { CourseBuild } from "./mappers";
-import { compactProfile } from "./compact-profile";
+import { ProfileStore } from "./compact-profile";
 import type { Snapshot } from "./snapshot";
 import { asString, type SnapshotRow } from "./snapshot-values";
 
@@ -8,8 +8,9 @@ export {
   upsertOfficialProfiles,
 } from "./catalog-profile-writes";
 
-const COURSE_TABLE = "catalog_teach_course_infos";
-const SECTION_TABLE = "catalog_teach_lesson_infos";
+const courseTables = ["catalog_teach_course_infos", "jw_catalog_course_infos"];
+const sectionTables = ["catalog_teach_lesson_infos", "jw_catalog_lesson_infos"];
+export const profileTables = [...courseTables, ...sectionTables];
 type ProfileSnapshot = Pick<Snapshot, "hasTable" | "iterateAll">;
 
 type Profile = {
@@ -55,9 +56,12 @@ function parseProfile(row: SnapshotRow) {
   }
 }
 
-function officialCourse(row: SnapshotRow): OfficialCourse | undefined {
-  const source = parseProfile(row);
-  if (!source) return;
+type ParsedProfile = NonNullable<ReturnType<typeof parseProfile>>;
+
+function officialCourse(
+  _row: SnapshotRow,
+  source: ParsedProfile,
+): OfficialCourse {
   const { jwId, code, payloadJson, payload } = source;
   const localized = payload.name as SnapshotRow | undefined;
   const nameEn = asString(localized?.en);
@@ -73,9 +77,10 @@ function officialCourse(row: SnapshotRow): OfficialCourse | undefined {
   };
 }
 
-function officialSection(row: SnapshotRow): OfficialSection | undefined {
-  const source = parseProfile(row);
-  if (!source) return;
+function officialSection(
+  row: SnapshotRow,
+  source: ParsedProfile,
+): OfficialSection | undefined {
   const course = jwId(row.courseId);
   const context = row.semester_id;
   const semester = jwId(
@@ -97,9 +102,10 @@ function officialSection(row: SnapshotRow): OfficialSection | undefined {
 function readProfiles<T extends Profile>(
   snapshot: ProfileSnapshot,
   tables: string[],
-  mapper: (row: SnapshotRow) => T | undefined,
+  mapper: (row: SnapshotRow, source: ParsedProfile) => T | undefined,
   identityKey: (profile: T) => string,
 ) {
+  const store = new ProfileStore();
   const combined = new Map<number, T>();
   const owners = new Map<string, number>();
   const blockedIds = new Set<number>();
@@ -110,8 +116,11 @@ function readProfiles<T extends Profile>(
     const seen = new Set<number>();
     const byKey = new Map<string, number>();
     const invalid = new Set<number>();
+    let batchSize = 0;
     for (const row of snapshot.iterateAll(table)) {
-      const profile = mapper(row);
+      if (++batchSize % 8192 === 0) Bun.gc(true);
+      const source = parseProfile(row);
+      const profile = source && mapper(row, source);
       if (!profile) {
         const id = jwId(row.id);
         if (id == null) conflicts++;
@@ -137,12 +146,14 @@ function readProfiles<T extends Profile>(
     // Validate identities first, then stream documents instead of retaining two
     // full source payload maps alongside the merged profiles.
     for (const row of snapshot.iterateAll(table)) {
-      const profile = mapper(row);
-      if (!profile || invalid.has(profile.jwId)) continue;
+      if (++batchSize % 8192 === 0) Bun.gc(true);
+      const source = parseProfile(row);
+      const profile = source && mapper(row, source);
+      if (!source || !profile || invalid.has(profile.jwId)) continue;
       const key = identityKey(profile);
       const known = combined.get(profile.jwId);
       const owner = owners.get(key);
-      const payload = JSON.parse(profile.payloadJson);
+      const { payload } = source;
       const preferred = known && JSON.parse(known.payloadJson);
       if (
         blockedIds.has(profile.jwId) ||
@@ -156,17 +167,20 @@ function readProfiles<T extends Profile>(
         conflicts++;
         continue;
       }
-      const merged = known
-        ? mapper({
-            id: profile.jwId,
-            code: profile.code,
-            courseId: payload.courseId,
-            semester_id:
-              "semesterJwId" in profile ? profile.semesterJwId : undefined,
-            payload_json: JSON.stringify(supplement(preferred, payload)),
-          })
-        : profile;
-      combined.set(profile.jwId, compactProfile(merged ?? known ?? profile));
+      let merged = profile;
+      if (known) {
+        const mergedRow = {
+          id: profile.jwId,
+          code: profile.code,
+          courseId: payload.courseId,
+          semester_id:
+            "semesterJwId" in profile ? profile.semesterJwId : undefined,
+          payload_json: JSON.stringify(supplement(preferred, payload)),
+        };
+        const mergedSource = parseProfile(mergedRow);
+        merged = (mergedSource && mapper(mergedRow, mergedSource)) ?? known;
+      }
+      combined.set(profile.jwId, store.retain(merged));
       owners.set(key, profile.jwId);
     }
   }
@@ -195,13 +209,13 @@ export function loadCatalogProfiles(
 ): CatalogProfiles {
   const courses = readProfiles(
     snapshot,
-    [COURSE_TABLE, "jw_catalog_course_infos"],
+    courseTables,
     officialCourse,
     (profile) => profile.code,
   );
   const sections = readProfiles(
     snapshot,
-    [SECTION_TABLE, "jw_catalog_lesson_infos"],
+    sectionTables,
     officialSection,
     (profile) => `${profile.semesterJwId}:${profile.jwId}`,
   );

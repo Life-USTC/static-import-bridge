@@ -24,6 +24,8 @@ async function main() {
       manifestUrl: required("STATIC_SNAPSHOT_MANIFEST_URL"),
       cacheDir:
         process.env.STATIC_SNAPSHOT_CACHE_DIR?.trim() || ".static-snapshots",
+      expectedSha256: process.env.STATIC_DELIVERY_SHA256,
+      expectedGeneratedAt: process.env.STATIC_DELIVERY_GENERATED_AT,
       dryRun,
     }),
   );
