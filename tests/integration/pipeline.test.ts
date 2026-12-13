@@ -42,15 +42,15 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         (8,'young_student_title_history',1,'${endpoint}/mobile/item/endList?itemName=%25','${sourceTime.toISOString()}'),
         (9,'young_student_series_items',1,'${endpoint}/item/scItem/selectSignChirdItem?pid=fixture-young','${expiredTime.toISOString()}');
       CREATE TABLE young_mobile_item_enrolment_list_result_records
-        (store_id INTEGER, fetch_id INTEGER, id TEXT, itemLimitNum TEXT);
+        (store_id INTEGER, fetch_id INTEGER, id TEXT, itemLimitNum TEXT, module TEXT, module_dictText TEXT);
       CREATE TABLE young_mobile_item_end_list_result_records
-        (store_id INTEGER, fetch_id INTEGER, id TEXT);
+        (store_id INTEGER, fetch_id INTEGER, id TEXT, module TEXT, module_dictText TEXT);
       CREATE TABLE young_event_payloads (fetch_id INTEGER, young_id TEXT, payload_json TEXT);
-      INSERT INTO young_mobile_item_enrolment_list_result_records VALUES(1,5,'fixture-young','8');
-      INSERT INTO young_mobile_item_end_list_result_records VALUES(2,6,'fixture-young');
+      INSERT INTO young_mobile_item_enrolment_list_result_records VALUES(1,5,'fixture-young','8','d','德');
+      INSERT INTO young_mobile_item_end_list_result_records VALUES(2,6,'fixture-young','l','劳');
       INSERT INTO young_event_payloads VALUES(5,'fixture-young',
-        '{"id":"fixture-young","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}'),
-        (6,'fixture-young','{"id":"fixture-young","itemName":"From ended list"}');
+        '{"id":"fixture-young","module":"d","module_dictText":"德","canSubmitWork":false,"itemLimitNum":8,"nested":{"values":[]},"bigIdentifier":1296303965593841666}'),
+        (6,'fixture-young','{"id":"fixture-young","module":"l","module_dictText":"劳","itemName":"From ended list"}');
       CREATE TABLE young_student_series_items
         (parent_id TEXT, young_id TEXT, payload_json TEXT, observed_at TEXT, fetch_id INTEGER);
       INSERT INTO young_student_series_items VALUES
@@ -297,6 +297,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     await checkImportedFacts(pool);
     const rawEvent = await pool.query(`
       SELECT "isActive", "limitNum", "rawJson"->'canSubmitWork' AS "canSubmitWork",
+             "moduleCode", module, "rawJson"->>'module_dictText' AS "rawModuleLabel",
              "rawJson"->'itemLimitNum' AS "rawLimit",
              "rawJson"->'nested' AS nested,
              "rawJson"->>'bigIdentifier' AS "bigIdentifier"
@@ -305,6 +306,9 @@ test("worker imports a published snapshot and consumes its durable delivery", as
     expect(rawEvent.rows).toEqual([
       {
         isActive: true,
+        moduleCode: "d",
+        module: "德育",
+        rawModuleLabel: "德",
         limitNum: 8,
         canSubmitWork: false,
         rawLimit: 8,
@@ -313,16 +317,22 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       },
     ]);
     const titleHistory = await pool.query(`
-      SELECT name, "isActive", "moduleCode" FROM "YoungEvent"
+      SELECT name, "isActive", "moduleCode", module FROM "YoungEvent"
       WHERE "youngId"='fixture-title-history'
     `);
     expect(titleHistory.rows).toEqual([
-      { name: "Title search only", isActive: false, moduleCode: "z" },
+      {
+        name: "Title search only",
+        isActive: false,
+        moduleCode: "z",
+        module: "智育",
+      },
     ]);
     const readObservations = () =>
       pool.query(`
       SELECT observation.source, event."youngId", observation."sourceEndpoint",
-             observation."observedAt", observation.payload->>'bigIdentifier' AS "bigIdentifier"
+             observation."observedAt", observation.payload->>'bigIdentifier' AS "bigIdentifier",
+             observation.payload->>'module' AS "sourceModule"
       FROM "YoungEventObservation" observation JOIN "YoungEvent" event ON event.id=observation."eventId"
       ORDER BY observation.source
     `);
@@ -333,9 +343,11 @@ test("worker imports a published snapshot and consumes its durable delivery", as
         sourceEndpoint: `${endpoint}/mobile/item/enrolmentList`,
         observedAt: sourceTime,
         bigIdentifier: "1296303965593841666",
+        sourceModule: "d",
       },
       {
         source: "ended",
+        sourceModule: "l",
         youngId: "fixture-young",
         sourceEndpoint: `${endpoint}/mobile/item/endList`,
         observedAt: sourceTime,
@@ -343,6 +355,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       },
       {
         source: "series",
+        sourceModule: source.session.module,
         youngId: "fixture-session",
         sourceEndpoint: `${endpoint}/item/scItem/selectSignChirdItem`,
         observedAt: sourceTime,
@@ -350,6 +363,7 @@ test("worker imports a published snapshot and consumes its durable delivery", as
       },
       {
         source: "title-search",
+        sourceModule: "z",
         youngId: "fixture-title-history",
         sourceEndpoint: `${endpoint}/mobile/item/endList`,
         observedAt: sourceTime,

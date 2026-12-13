@@ -17,7 +17,7 @@ function fakeSnapshot({
   tables = {},
 }: {
   metadata?: Record<string, string>;
-  tables?: Record<string, Record<string, unknown>[]>;
+  tables?: Record<string, readonly Record<string, unknown>[]>;
 }): Snapshot {
   return {
     metadata: () => metadata,
@@ -282,7 +282,11 @@ describe("static young event plan", () => {
           tables: {
             ...tables,
             young_event_payloads: [
-              { young_id: "expected", fetch_id: 3, payload_json: '{"id":"other"}' },
+              {
+                young_id: "expected",
+                fetch_id: 3,
+                payload_json: '{"id":"other"}',
+              },
             ],
           },
         }),
@@ -395,7 +399,7 @@ describe("static young event plan", () => {
     ).toThrow("Incomplete Young organizer string-array snapshot");
   });
 
-  it.each([
+  const roleCases = [
     { value: "", expected: { ids: [], complete: true } },
     { value: [], expected: { ids: [], complete: true } },
     { value: " a, b,a ", expected: { ids: ["a", "b"], complete: true } },
@@ -408,7 +412,8 @@ describe("static young event plan", () => {
     { value: "a,,b", expected: { ids: ["a", "b"], complete: false } },
     { value: ["a", "", 3, "  "], expected: { ids: ["a"], complete: false } },
     { value: null, expected: undefined },
-  ])(
+  ];
+  it.each(roleCases)(
     "records role ID evidence without mistaking malformed input for complete membership: %j",
     ({ value, expected }) => {
       const build = loadYoungEvents(
@@ -622,6 +627,38 @@ describe("static young event plan", () => {
 });
 
 describe("structured participation metadata", () => {
+  for (const [code, label, expected] of [
+    ["d", "德", "德育"],
+    ["z", "智", "智育"],
+    ["t", "体", "体育"],
+    ["m", "美", "美育"],
+    ["l", "劳", "劳育"],
+    ["t", "美", "体育"],
+    ["z", undefined, "智育"],
+    ["future", "美", "美"],
+    ["D", "自定义", "自定义"],
+    [undefined, "智", "智"],
+    [undefined, undefined, undefined],
+  ]) {
+    it(`projects module code ${code ?? "(missing)"} with source label ${label ?? "(missing)"}`, () => {
+      const row = {
+        id: "module",
+        module: code,
+        module_dictText: label,
+        itemCategory: "1",
+        itemCategory_dictText: "系列项目",
+      };
+      const event = loadYoungEvents(
+        fakeSnapshot({ tables: { [ENDED_TABLE]: [row] } }),
+      )?.[0];
+      expect(event?.moduleCode).toBe(code);
+      expect(event?.module).toBe(expected);
+      expect(event?.categoryCode).toBe("1");
+      expect(event?.category).toBe("系列项目");
+      expect(event?.rawJson).toBe(JSON.stringify(row));
+    });
+  }
+
   it("preserves source identity and safely normalizes participation facts", () => {
     const [event] =
       loadYoungEvents(
