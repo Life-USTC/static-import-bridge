@@ -112,6 +112,22 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 			return err
 		}
 		before := verify(builds[:1003])
+		// A range spanning a gap would delete both participants of slot 1.
+		// A backwards range would miss the old rows and rewrite them.
+		for _, order := range [][]int{{0, 2}, {2, 0}, {2, 1, 0}, {0, 1, 2}} {
+			var links []scheduleLinks
+			for _, i := range order {
+				slot := builds[i]
+				id := before[key{*slot.CustomPlace, teachers[39003]}].ID
+				links = append(links, scheduleLinks{scheduleID: id, teachers: slot.Teachers})
+			}
+			if err := reconcileScheduleLinks(tx, links, teachers); err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(before, read()) {
+				t.Fatalf("changed schedule or teacher link in replay order %v", order)
+			}
+		}
 		if err := write(tx, builds[:1003]); err != nil {
 			return err
 		}
