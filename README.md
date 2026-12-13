@@ -30,11 +30,15 @@ per queue.**
    records the receipt against that generation before marking the job complete.
    A failed purge leaves the committed generation available for retry.
 
-The worker checks for another delivery after 500 ms, polls an idle queue every
-five seconds and reconciles the configured manifest every five minutes while
-idle. A failed delivery retries with backoff for up to five attempts. Each
-attempt has a 45-minute deadline. An interrupted transaction rolls back when
-the connection closes. On restart the worker recovers running claims.
+On Linux the worker can check the queue as soon as the SQLite write-ahead
+log changes. Only a committed, eligible queue entry can start a delivery.
+If file notifications are unavailable or missed, the worker still checks
+500 ms after each delivery and every five seconds while idle.
+It reconciles the configured manifest every five minutes while idle.
+
+A failed delivery retries with backoff for up to five attempts. Each attempt
+has a 45-minute deadline. An interrupted transaction rolls back when the
+connection closes. On restart the worker recovers running claims.
 
 ## Configuration and resource limits
 

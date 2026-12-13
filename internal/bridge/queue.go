@@ -32,13 +32,18 @@ type Delivery struct {
 	UpdatedAt      float64 `gorm:"not null;autoUpdateTime:false"`
 }
 
-type Queue struct{ db *gorm.DB }
+const queueFile = "queue.sqlite"
+
+type Queue struct {
+	db        *gorm.DB
+	directory string
+}
 
 func OpenQueue(directory string) (*Queue, error) {
 	if err := os.MkdirAll(directory, 0750); err != nil {
 		return nil, err
 	}
-	path, err := filepath.Abs(filepath.Join(directory, "queue.sqlite"))
+	path, err := filepath.Abs(filepath.Join(directory, queueFile))
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +72,7 @@ func OpenQueue(directory string) (*Queue, error) {
 		return nil, err
 	}
 
-	return &Queue{db}, nil
+	return &Queue{db: db, directory: filepath.Dir(path)}, nil
 }
 
 func (q *Queue) Close() error {
