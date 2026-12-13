@@ -26,7 +26,14 @@ func TestPostgresOfficialProfiles(t *testing.T) {
 	}
 	ownerPool, _ := owner.DB()
 	defer ownerPool.Close()
-	builds := []CourseBuild{{JwID: 5101, Code: "PROFILE", NameCN: "primary"}, {JwID: 5102, Code: "OCCUPIED", NameCN: "owner"}}
+	builds := []CourseBuild{
+		{JwID: 5101, Code: "PROFILE", NameCN: "primary"},
+		{JwID: 5102, Code: "OCCUPIED", NameCN: "owner"},
+		// Course.code is indexed but not unique. Check both owners so the
+		// result cannot depend on the order PostgreSQL returns them.
+		{JwID: 5113, Code: "SHARED", NameCN: "first owner"},
+		{JwID: 5114, Code: "SHARED", NameCN: "other owner"},
+	}
 	for i := range 251 {
 		builds = append(builds, CourseBuild{JwID: int64(5200 + i), Code: fmt.Sprintf("PROFILE.%d", i), NameCN: "batch"})
 	}
@@ -69,14 +76,14 @@ func TestPostgresOfficialProfiles(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(conflicts) != 2 || !conflicts[5109] || !conflicts[5110] {
+		if len(conflicts) != 4 || !conflicts[5109] || !conflicts[5110] || !conflicts[5113] || !conflicts[5114] {
 			t.Fatalf("conflicts %+v", conflicts)
 		}
 		stats, err := UpsertOfficialProfiles(tx, profiles, conflicts)
 		if err != nil {
 			return err
 		}
-		if stats.Courses != 252 || stats.CourseMissing != 1 || stats.CourseIdentityConflicts != 2 || stats.Sections != 1 || stats.SectionMissing != 1 || stats.SectionIdentityConflicts != 3 {
+		if stats.Courses != 252 || stats.CourseMissing != 1 || stats.CourseIdentityConflicts != 4 || stats.Sections != 1 || stats.SectionMissing != 1 || stats.SectionIdentityConflicts != 3 {
 			t.Fatalf("stats %+v", stats)
 		}
 		// ctid changes even within one transaction if an UPDATE rewrites the row.
@@ -128,5 +135,8 @@ func TestPostgresOfficialProfiles(t *testing.T) {
 	}
 	if err = db.Table("Course").Where(`"jwId" IN ?`, []int64{5109, 5110, 5111}).Count(&matched).Error; err != nil || matched != 0 {
 		t.Fatalf("profile writer inserted missing course: %d %v", matched, err)
+	}
+	if err = db.Table("Course").Where(`code = ? AND "officialProfile" IS NOT NULL`, "SHARED").Count(&matched).Error; err != nil || matched != 0 {
+		t.Fatalf("ambiguous course code received a profile: %d %v", matched, err)
 	}
 }

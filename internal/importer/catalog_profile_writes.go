@@ -37,11 +37,15 @@ func FindOfficialCourseConflicts(tx *gorm.DB, profiles CatalogProfiles) (map[int
 			return nil, err
 		}
 		byCode := map[string]int64{}
+		ambiguous := map[string]bool{}
 		for _, c := range owners {
+			if prior, seen := byCode[c.Code]; seen && prior != c.JwID {
+				ambiguous[c.Code] = true
+			}
 			byCode[c.Code] = c.JwID
 		}
 		for _, p := range batch {
-			if owner, exists := byCode[p.Code]; exists && owner != p.JwID {
+			if owner, exists := byCode[p.Code]; ambiguous[p.Code] || (exists && owner != p.JwID) {
 				conflicts[p.JwID] = true
 			}
 		}
