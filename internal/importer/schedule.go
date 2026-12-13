@@ -172,14 +172,15 @@ func MergeSchedule(old *ScheduleBuild, incoming ScheduleBuild) error {
 	return nil
 }
 func LoadSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool) ([]ScheduleBuild, []SectionTeacherPair, error) {
-	return readSchedules(ctx, source, imported, nil, nil)
+	return readSchedules(ctx, source, imported, snapshot.ScheduleScan{}, nil)
 }
 
-// readSchedules may release each semester as soon as its last input row has
-// been merged. The callback sees complete slots and must not retain slices.
-// The full import performs one bounded digest scan and a second scan only
-// when some semesters actually need database writes.
-func readSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool, terms []int64, visit func(int64, []ScheduleBuild) error) ([]ScheduleBuild, []SectionTeacherPair, error) {
+const scheduleBatchSections = 500
+
+// The digest pass visits one semester at a time. Writes visit section
+// batches in the same order as the original importer, including new IDs
+// used by calendar UIDs. Callers must not retain the borrowed rows.
+func readSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool, scan snapshot.ScheduleScan, visit func(int64, []ScheduleBuild) error) ([]ScheduleBuild, []SectionTeacherPair, error) {
 	const lessonTable = "jw_ws_schedule_table_datum_result_lessonList"
 	assignments, err := groupedRows(ctx, source, lessonTable+"_teacherAssignmentList")
 	if err != nil {
@@ -239,25 +240,32 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 	if visit != nil {
 		capacity = min(capacity, 32768)
 	}
-	var term int64
+	var group int64
 	byKey := make(map[string]int, capacity)
 	result := make([]ScheduleBuild, 0, capacity)
-	err = source.EachScheduleIn(ctx, terms, func(row snapshot.Row) error {
+	err = source.EachScheduleIn(ctx, scan, func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
 		if !ok || !imported[section] {
 			return nil
 		}
 		if visit != nil {
 			next, _ := integer(row["semester_id"])
-			if len(result) > 0 && next != term {
-				if err := visit(term, result); err != nil {
+			if len(scan.SectionOrder) > 0 {
+				ordinal, ok := integer(row["sectionOrdinal"])
+				if !ok || ordinal < 0 || ordinal >= int64(len(scan.SectionOrder)) || scan.SectionOrder[ordinal] != section {
+					return fmt.Errorf("unresolved schedule section order")
+				}
+				next = ordinal / scheduleBatchSections
+			}
+			if len(result) > 0 && next != group {
+				if err := visit(group, result); err != nil {
 					return err
 				}
 				clear(byKey)
 				clear(result)
 				result = result[:0]
 			}
-			term = next
+			group = next
 		}
 		if intPointer(row["scheduleGroupId"]) == nil {
 			return fmt.Errorf("schedule has no group identity")
@@ -292,7 +300,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 		return nil, nil, err
 	}
 	if visit != nil && len(result) > 0 {
-		if err := visit(term, result); err != nil {
+		if err := visit(group, result); err != nil {
 			return nil, nil, err
 		}
 		result = nil
@@ -335,7 +343,7 @@ func (w scheduleWriter) write(builds []ScheduleBuild, scope []int64) error {
 		}
 		bySection[id] = append(bySection[id], i)
 	}
-	for ids := range slices.Chunk(scope, 500) {
+	for ids := range slices.Chunk(scope, scheduleBatchSections) {
 		if err := w.writeScope(builds, bySection, ids); err != nil {
 			return err
 		}

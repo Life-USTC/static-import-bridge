@@ -222,7 +222,7 @@ func (p *academicPlan) hashSemesters(ctx context.Context, source *snapshot.Datab
 		t.sections = nil
 		t.groups = nil
 	}
-	_, pairs, err := readSchedules(ctx, source, selected, filter, func(term int64, slots []ScheduleBuild) error {
+	_, pairs, err := readSchedules(ctx, source, selected, snapshot.ScheduleScan{Terms: filter}, func(term int64, slots []ScheduleBuild) error {
 		t := byTerm[term]
 		if t == nil || t.hasSchedules {
 			return fmt.Errorf("unexpected schedule semester %d", term)

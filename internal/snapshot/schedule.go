@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 )
@@ -15,13 +16,20 @@ const scheduleRooms = ScheduleTable + "_room"
 // The lowest room store ID wins within a parent and normalized semester.
 // The callback borrows its row until it returns.
 func (d *Database) EachSchedule(ctx context.Context, visit func(Row) error) error {
-	return d.EachScheduleIn(ctx, nil, visit)
+	return d.EachScheduleIn(ctx, ScheduleScan{}, visit)
+}
+
+type ScheduleScan struct {
+	Terms []int64
+	// SectionOrder requests the write order and a zero-based sectionOrdinal.
+	// Leave empty for the semester order used by persisted digests.
+	SectionOrder []int64
 }
 
 // EachScheduleIn filters the read side as well as the write scope for small
 // incremental changes. Empty terms request the complete verified history.
 // The callback must copy any row it needs after returning.
-func (d *Database) EachScheduleIn(ctx context.Context, terms []int64, visit func(Row) error) error {
+func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit func(Row) error) error {
 	db := d.db.WithContext(ctx)
 	fields, err := d.Fields(ctx, scheduleRooms)
 	if err != nil {
@@ -44,9 +52,29 @@ func (d *Database) EachScheduleIn(ctx context.Context, terms []int64, visit func
 		}
 	}
 	projection := strings.Join(selected, ",")
-	reuse := make(Row, len(selected)+1)
+	reuse := make(Row, len(selected)+2)
 	const term = "COALESCE(CAST(slot.semester_id AS INTEGER), 0)"
-	slots := db.Table(ScheduleTable + " AS slot").Order(term).Order("slot.store_id")
+	slots := db.Table(ScheduleTable + " AS slot")
+	if len(scan.SectionOrder) > 0 {
+		// Materialize one small lookup from a single bind parameter. This
+		// leaves the read-only snapshot untouched and avoids a scan per batch.
+		order, err := json.Marshal(scan.SectionOrder)
+		if err != nil {
+			return err
+		}
+		slots = slots.Joins(`LEFT JOIN (
+			WITH ids AS MATERIALIZED (
+				SELECT CAST(key AS INTEGER) AS ordinal, CAST(value AS INTEGER) AS lesson
+				FROM json_each(?)
+			) SELECT * FROM ids
+		) AS position ON position.lesson = CAST(CAST(slot.lessonId AS NUMERIC) AS INTEGER)`, string(order)).
+			Order("position.ordinal")
+		projection += ", position.ordinal AS sectionOrdinal"
+	} else {
+		slots = slots.Order(term)
+	}
+	slots = slots.Order("slot.store_id")
+	terms := scan.Terms
 	if len(terms) > 0 {
 		slots = slots.Where(term+" IN ?", terms)
 	}

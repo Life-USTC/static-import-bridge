@@ -76,14 +76,14 @@ func (p *academicPlan) writeReferences(tx *gorm.DB) (refs academicIDs, blocked m
 }
 
 type sectionScope struct {
-	ids       map[int64]int64
-	selected  map[int64]bool
-	byTerm    map[int64][]int64
-	all, exam []int64
+	ids              map[int64]int64
+	selected         map[int64]bool
+	terms            map[int64]bool
+	order, all, exam []int64
 }
 
 func (p *academicPlan) writeSections(tx *gorm.DB, refs SectionReferences, scope Completeness, changed map[string]bool) (sectionScope, error) {
-	out := sectionScope{ids: map[int64]int64{}, selected: map[int64]bool{}, byTerm: map[int64][]int64{}}
+	out := sectionScope{ids: map[int64]int64{}, selected: map[int64]bool{}, terms: map[int64]bool{}}
 	sections := slices.DeleteFunc(p.Sections, func(v SectionBuild) bool { return !changed[semesterGroup(v.SemesterJwID)] })
 	for batch := range slices.Chunk(sections, 500) {
 		ids, err := UpsertSections(tx, batch, refs)
@@ -97,9 +97,10 @@ func (p *academicPlan) writeSections(tx *gorm.DB, refs SectionReferences, scope 
 			}
 			out.ids[row.JwID] = id
 			out.selected[row.JwID] = true
+			out.order = append(out.order, row.JwID)
 			out.all = append(out.all, id)
 			term := row.SemesterJwID
-			out.byTerm[term] = append(out.byTerm[term], id)
+			out.terms[term] = true
 			if slices.Contains(scope.ExamSemesterJwIDs, term) {
 				out.exam = append(out.exam, id)
 			}
@@ -113,7 +114,7 @@ func (s sectionScope) writeSchedules(ctx context.Context, tx *gorm.DB, source *s
 	if len(s.ids) == 0 {
 		return nil
 	}
-	// The advisory lock serializes imports, and every semester below owns
+	// The advisory lock serializes imports, and every batch below owns
 	// a disjoint section set. On an empty target this avoids scanning all
 	// earlier inserts for each successive batch in the same transaction.
 	var initial []Schedule
@@ -121,23 +122,27 @@ func (s sectionScope) writeSchedules(ctx context.Context, tx *gorm.DB, source *s
 		return err
 	}
 	writer := scheduleWriter{tx: tx, sections: s.ids, groups: groups, rooms: refs.rooms, teachers: refs.teachers, emptyAtStart: len(initial) == 0}
-	var filter []int64
-	if len(s.byTerm) <= 4 {
-		filter = sortedKeys(s.byTerm)
+	scan := snapshot.ScheduleScan{SectionOrder: s.order}
+	if len(s.terms) <= 4 {
+		scan.Terms = sortedKeys(s.terms)
 	}
-	_, _, err := readSchedules(ctx, source, s.selected, filter, func(term int64, rows []ScheduleBuild) error {
-		ids, ok := s.byTerm[term]
-		if !ok {
-			return fmt.Errorf("unexpected schedule semester %d in write pass", term)
+	batches := slices.Collect(slices.Chunk(s.all, scheduleBatchSections))
+	_, _, err := readSchedules(ctx, source, s.selected, scan, func(index int64, rows []ScheduleBuild) error {
+		if index < 0 || index >= int64(len(batches)) || batches[index] == nil {
+			return fmt.Errorf("unexpected schedule batch %d in write pass", index)
 		}
-		delete(s.byTerm, term)
+		ids := batches[index]
+		batches[index] = nil
 		return writer.write(rows, ids)
 	})
 	if err != nil {
 		return err
 	}
-	// A complete semester with no remaining slots still needs stale rows removed.
-	for _, ids := range s.byTerm {
+	// Batches with no remaining slots still need stale rows removed.
+	for _, ids := range batches {
+		if ids == nil {
+			continue
+		}
 		if err = writer.write(nil, ids); err != nil {
 			return err
 		}

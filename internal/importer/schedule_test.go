@@ -11,6 +11,38 @@ import (
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
 
+func TestScheduleWriteOrderAcrossSemestersAndEmptyBatches(t *testing.T) {
+	path := academicFixture(t, `
+INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
+ (store_id,semester_id,lessonId,scheduleGroupId,weekday) VALUES
+ (80,407,'1e2',702,3),(60,407,100,702,2),(10,399,99,703,4);
+`)
+	source, err := snapshot.OpenDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	// Section order determines new calendar IDs, even when semester and store
+	// order differ. Preserve the gap for a batch that needs only stale deletes.
+	order := make([]int64, 2*scheduleBatchSections+1)
+	for i := range order {
+		order[i] = int64(5000 + i)
+	}
+	order[0], order[1], order[len(order)-1] = 100, 101, 99
+	scan := snapshot.ScheduleScan{SectionOrder: order, Terms: []int64{399, 401, 407}}
+	var batches, weekdays []int64
+	_, _, err = readSchedules(t.Context(), source, map[int64]bool{99: true, 100: true, 101: true}, scan, func(index int64, rows []ScheduleBuild) error {
+		batches = append(batches, index)
+		for _, row := range rows {
+			weekdays = append(weekdays, row.Weekday)
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(batches, []int64{0, 2}) || !slices.Equal(weekdays, []int64{2, 3, 1, 4}) {
+		t.Fatalf("batches %v, slot order %v: %v", batches, weekdays, err)
+	}
+}
+
 func TestScheduleMergeAndParticipantConflicts(t *testing.T) {
 	row := snapshot.Row{"lessonId": int64(1), "scheduleGroupId": int64(2), "date": "2026-12-03", "weekday": int64(4), "startTime": int64(750), "endTime": int64(925), "weekIndex": int64(1), "periods": 1.5, "exerciseClass": int64(0)}
 	a, b := int64(10), int64(20)
@@ -104,7 +136,7 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList VALUES
 				t.Fatalf("ordered pairs: %+v", pairs)
 			}
 			var selected []int64
-			if err := source.EachScheduleIn(t.Context(), []int64{2}, func(row snapshot.Row) error {
+			if err := source.EachScheduleIn(t.Context(), snapshot.ScheduleScan{Terms: []int64{2}}, func(row snapshot.Row) error {
 				if _, found := row["personName"]; found {
 					t.Fatal("copied unrelated teacher text in the slot projection")
 				}
