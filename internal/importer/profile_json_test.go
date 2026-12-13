@@ -27,7 +27,9 @@ func TestProfileScratchOwnership(t *testing.T) {
 	if err != nil || text != body {
 		t.Fatalf("parser reuse changed the document: %q (%v)", text, err)
 	}
-	if _, err := encodeProfileJSON(profileObject{{"invalid", math.NaN()}}); err == nil {
+	if err := withProfileJSON(profileObject{{"invalid", math.NaN()}}, func([]byte) {
+		t.Fatal("consumer received a partial document")
+	}); err == nil {
 		t.Fatal("invalid JSON number accepted")
 	}
 	next, err := encodeProfileJSON([]any{-1, true})

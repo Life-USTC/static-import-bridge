@@ -270,25 +270,33 @@ var profileEncodingPool = sync.Pool{New: func() any {
 }}
 
 func encodeProfileJSON(value any) (string, error) {
+	var line string
+	err := withProfileJSON(value, func(data []byte) { line = string(data) })
+	return line, err
+}
+
+// The consumer borrows the encoded bytes until it returns. Callers that keep
+// a profile need their own string, but a digest can read the buffer directly.
+func withProfileJSON(value any, consume func([]byte)) error {
 	e := profileEncodingPool.Get().(*profileEncoder)
 	if err := e.write(value); err != nil {
-		return "", err
+		return err
 	}
-	// String makes a copy, so the next digest can safely reuse the buffer.
-	line := e.out.String()
+	data := e.out.Bytes()
+	if bytes.Contains(data, []byte(`\u202`)) {
+		data = []byte(literalJSONSeparators(string(data)))
+	}
+	consume(data)
 	if e.out.Cap() <= maxPooledProfileBytes {
 		e.out.Reset()
 		profileEncodingPool.Put(e)
 	}
-	return literalJSONSeparators(line), nil
+	return nil
 }
 
 // Only unescape actual separators, preserving text containing a literal
 // backslash followed by "u2028" or "u2029" inside source documents.
 func literalJSONSeparators(encoded string) string {
-	if !strings.Contains(encoded, `\u202`) {
-		return encoded
-	}
 	var result strings.Builder
 	result.Grow(len(encoded))
 	for i := 0; i < len(encoded); {

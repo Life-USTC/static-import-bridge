@@ -96,32 +96,31 @@ func (d groupHash) profiles(ctx context.Context, rows []OfficialProfile, section
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, err := profileDigestLine(entry.row, section)
-		if err != nil {
+		if err := d.writeProfile(entry.row, section); err != nil {
 			return err
 		}
-		io.WriteString(d, line)
 		io.WriteString(d, "\n")
 	}
 	io.WriteString(d, "]")
 	return nil
 }
 
-func profileDigestLine(p *OfficialProfile, section bool) (string, error) {
+func (d groupHash) writeProfile(p *OfficialProfile, section bool) error {
 	doc, err := p.PayloadJSON()
 	if err != nil {
-		return "", err
+		return err
 	}
+	write := func(line []byte) { d.Write(line) }
 	if section {
-		return encodeProfileJSON(struct {
+		return withProfileJSON(struct {
 			JwID     int64  `json:"jwId"`
 			Code     string `json:"code"`
 			Payload  string `json:"payloadJson"`
 			Semester int64  `json:"semesterJwId"`
 			Course   int64  `json:"courseJwId"`
-		}{p.JwID, p.Code, doc, p.SemesterJwID, p.CourseJwID})
+		}{p.JwID, p.Code, doc, p.SemesterJwID, p.CourseJwID}, write)
 	}
-	return encodeProfileJSON(struct {
+	return withProfileJSON(struct {
 		JwID     int64   `json:"jwId"`
 		Code     string  `json:"code"`
 		Payload  string  `json:"payloadJson"`
@@ -130,5 +129,5 @@ func profileDigestLine(p *OfficialProfile, section bool) (string, error) {
 		Category *string `json:"categoryName,omitempty"`
 		Classify *string `json:"classifyName,omitempty"`
 		Type     *string `json:"typeName,omitempty"`
-	}{p.JwID, p.Code, doc, p.NameCN, p.NameEN, p.Category, p.Classify, p.Type})
+	}{p.JwID, p.Code, doc, p.NameCN, p.NameEN, p.Category, p.Classify, p.Type}, write)
 }

@@ -103,6 +103,38 @@ func TestGroupDigestPreservesFramingAndUnicodeOrder(t *testing.T) {
 	}
 }
 
+func TestProfileDigestUsesOriginalJSON(t *testing.T) {
+	course := OfficialProfile{
+		CourseBuild: CourseBuild{JwID: 1, Code: "<&>\u2028\\u2029", NameCN: "中文"},
+		document:    `{"raw":"\u2028"}`,
+	}
+	long := strings.Repeat("x", maxPooledProfileBytes+1)
+	section := OfficialProfile{
+		CourseBuild: CourseBuild{JwID: 2, Code: "S"},
+		CourseJwID:  1, SemesterJwID: 3, document: `{"x":"` + long + `"}`,
+	}
+	var compressor profileCompressor
+	compressor.compact(&section)
+	if section.compressed == nil {
+		t.Fatal("expected a compressed profile")
+	}
+	digest := newGroupHash()
+	if err := digest.profiles(t.Context(), []OfficialProfile{course}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := digest.profiles(t.Context(), []OfficialProfile{section}, true); err != nil {
+		t.Fatal(err)
+	}
+	// The line separator in the course code is literal. The escaped separator
+	// in the nested document stays escaped when quoted as a JSON string.
+	first := `{"jwId":1,"code":"<&>` + "\u2028" + `\\u2029","payloadJson":"{\"raw\":\"\\u2028\"}","nameCn":"中文"}`
+	second := `{"jwId":2,"code":"S","payloadJson":"{\"x\":\"` + long + `\"}","semesterJwId":3,"courseJwId":1}`
+	want := sha256.Sum256([]byte("[" + first + "\n][" + second + "\n]"))
+	if got := digest.sum(); got != hex.EncodeToString(want[:]) {
+		t.Fatalf("unexpected profile digest %s, want %x", got, want)
+	}
+}
+
 func TestTeacherDigestKeepsFirstObservedOrder(t *testing.T) {
 	age := int64(41)
 	code := "T"
