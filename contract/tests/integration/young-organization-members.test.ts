@@ -1,39 +1,27 @@
-import { syncYoungSnapshot } from "@/static-loader/import-young";
+import { importActivities } from "../shared/bridge-publication";
 import { staticImporterTest } from "../shared/static-importer-fixture";
 
 staticImporterTest(
   "persists canonical Young organizations and replaces only the complete role's memberships",
   { tags: ["@Young/Service"] },
-  async ({ importer, expect }) => {
-    const seenAt = new Date("2030-01-01T00:00:00Z");
+  async ({ importer, isolatedDatabase: { name }, expect }) => {
+    const day = (offset: number) => new Date(Date.UTC(2026, 3, offset));
     const event = {
-      youngId: "source-organizations",
-      name: "Organization memberships",
-      organizer: "旧组合",
-      isActive: true,
-      rawJson: "{}",
+      id: "source-organizations",
+      itemName: "Organization memberships",
+      organizer_dictText: "旧组合",
     };
     const names = ["01", "02"].map((sourceId) => ({
       sourceId,
       name: "同名组织",
-      observedAt: seenAt,
-      sha256: "a".repeat(64),
+      observedAt: day(1),
     }));
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          {
-            ...event,
-            organizationSources: {
-              organizer: { ids: ["01", "02"], complete: true },
-              sponsor: { ids: ["03"], complete: true },
-            },
-          },
-        ],
-        seenAt,
-        names,
-      ),
+    await importActivities(
+      name,
+      day(1),
+      [{ ...event, organizer: ["01", "02"], sponsor: ["03"] }],
+      day(1),
+      names,
     );
     expect(
       await importer.youngOrganization.findMany({
@@ -46,27 +34,12 @@ staticImporterTest(
       { sourceId: "03", name: null },
     ]);
 
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          {
-            ...event,
-            organizationSources: {
-              organizer: { ids: ["02"], complete: true },
-              sponsor: { ids: [], complete: false },
-            },
-          },
-        ],
-        new Date("2030-01-02T00:00:00Z"),
-        [
-          {
-            ...names[1],
-            name: "更旧的名称",
-            observedAt: new Date("2029-12-31T00:00:00Z"),
-          },
-        ],
-      ),
+    await importActivities(
+      name,
+      day(2),
+      [{ ...event, organizer: ["02"] }],
+      day(2),
+      [{ sourceId: "02", name: "更旧的名称", observedAt: day(0) }],
     );
     expect(
       await importer.youngEventOrganizationMember.findMany({
@@ -85,18 +58,7 @@ staticImporterTest(
       { length: 2002 },
       (_, index) => "page-" + String(index).padStart(4, "0"),
     );
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          {
-            ...event,
-            organizationSources: { organizer: { ids, complete: true } },
-          },
-        ],
-        new Date("2030-01-03T00:00:00Z"),
-      ),
-    );
+    await importActivities(name, day(3), [{ ...event, organizer: ids }]);
     expect(
       await importer.youngEventOrganizationMember.count({
         where: { role: "organizer" },
@@ -111,21 +73,7 @@ staticImporterTest(
     // Drop the end of each page and keep its successor. A cursor based on
     // a deleted row could skip the remaining stale memberships.
     const remaining = [ids[0], ids[1000], ids[2000]];
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          {
-            ...event,
-            organizationSources: {
-              organizer: { ids: remaining, complete: true },
-              sponsor: { ids: [], complete: false },
-            },
-          },
-        ],
-        new Date("2030-01-04T00:00:00Z"),
-      ),
-    );
+    await importActivities(name, day(4), [{ ...event, organizer: remaining }]);
     expect(
       await importer.youngEventOrganizationMember.findMany({
         orderBy: [{ role: "asc" }, { organizationSourceId: "asc" }],
@@ -139,18 +87,7 @@ staticImporterTest(
       { role: "sponsor", organizationSourceId: "03" },
     ]);
 
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          {
-            ...event,
-            organizationSources: { organizer: { ids: [], complete: true } },
-          },
-        ],
-        new Date("2030-01-05T00:00:00Z"),
-      ),
-    );
+    await importActivities(name, day(5), [{ ...event, organizer: [] }]);
     expect(
       await importer.youngEventOrganizationMember.count({
         where: { role: "organizer" },

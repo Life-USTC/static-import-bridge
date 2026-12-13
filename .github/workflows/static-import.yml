@@ -26,8 +26,8 @@ jobs:
           --health-retries 10
     env:
       DOCKER_BUILD_RECORD_UPLOAD: "false"
-      OWNER_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/life_ustc_test
-      IMPORTER_DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
+      BRIDGE_TEST_OWNER_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/life_ustc_test
+      BRIDGE_TEST_DATABASE_URL: postgresql://life_ustc_importer:importer-test-password@127.0.0.1:5432/life_ustc_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,14 +42,13 @@ jobs:
           path: .server-contract
           sparse-checkout: |
             prisma
-            src
+            patches
           persist-credentials: false
       - name: Build static import image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/static-import/Dockerfile
-          build-contexts: server-contract=./.server-contract
           tags: life-ustc-static-import:ci
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -62,6 +61,9 @@ jobs:
           container=$(docker create life-ustc-static-import:ci)
           trap 'docker rm "$container" >/dev/null; rm -rf "$stage"' EXIT
           docker cp "$container:/usr/share/static-import/." "$stage/"
+          docker cp "$container:/usr/local/bin/static-import-bridge" "$stage/updater"
+          test -x "$stage/updater"
+          file "$stage/updater" | grep -F 'statically linked'
           touch "$stage/webhook.env" "$stage/importer.env"
           images=$(STATIC_IMPORT_CONFIG_DIR="$stage" STATIC_IMPORT_IMAGE=life-ustc-static-import:ci \
             docker compose -f "$stage/compose.yml" config --images | sort -u)
@@ -69,31 +71,40 @@ jobs:
           for unit in static-import.service static-import-update.service static-import-update.timer; do
             test -s "$stage/$unit"
           done
-      - name: Test importer mapping and snapshot contracts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .server-contract/.bun-version
+      - name: Apply the pinned Server migrations
+        working-directory: .server-contract
+        env:
+          LIFE_USTC_SKIP_INSTALL_PREPARE: "true"
         run: |
-          docker run --rm --network none \
-            -v "$PWD/tests:/app/tests:ro,Z" \
-            life-ustc-static-import:ci bun test ./tests/*.test.ts
+          bun install --production --frozen-lockfile
+          DATABASE_URL="$BRIDGE_TEST_OWNER_DATABASE_URL" bunx prisma migrate deploy
       - name: Verify worker-to-PostgreSQL import loop
         shell: bash
         run: |
-          docker run --rm --network host \
-            -e DATABASE_URL="$OWNER_DATABASE_URL" \
-            -v "$PWD/.server-contract/prisma:/app/prisma:ro,Z" \
-            -v "$PWD/.server-contract/prisma.config.ts:/app/prisma.config.ts:ro,Z" \
-            life-ustc-static-import:ci bunx prisma migrate deploy
-          psql "$OWNER_DATABASE_URL" -X --quiet --single-transaction \
+          psql "$BRIDGE_TEST_OWNER_DATABASE_URL" -X --quiet --single-transaction \
             --set=ON_ERROR_STOP=1 --set=database_name=life_ustc_test \
             --set=app_password=runtime-test-password --set=auth_password=auth-runtime-test-password \
             --set=maintenance_password=maintenance-runtime-test-password \
             --file=.server-contract/prisma/roles/production-runtime-bootstrap.sql
-          psql "$OWNER_DATABASE_URL" -X --set=ON_ERROR_STOP=1 \
+          psql "$BRIDGE_TEST_OWNER_DATABASE_URL" -X --set=ON_ERROR_STOP=1 \
             --command="ALTER ROLE life_ustc_importer LOGIN PASSWORD 'importer-test-password'"
 
-          docker run --rm --memory=2500m --memory-swap=2500m --network host \
-            -v "$PWD/tests:/app/tests:ro,Z" \
-            -e OWNER_DATABASE_URL -e IMPORTER_DATABASE_URL \
-            life-ustc-static-import:ci bun test tests/integration/pipeline.test.ts
+          docker buildx build --target pipeline -f deploy/static-import/Dockerfile \
+            --output "type=local,dest=$RUNNER_TEMP/pipeline" .
+          chmod -R a+rX "$RUNNER_TEMP/pipeline"
+          docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev \
+            --cpus=1 --memory=2500m --memory-swap=2500m --network host \
+            -v "$RUNNER_TEMP/pipeline:/tests:ro" -w /tests/integration \
+            -e BRIDGE_TEST_OWNER_DATABASE_URL -e BRIDGE_TEST_DATABASE_URL \
+            -e BRIDGE_TEST_WORKER_PATH=/usr/local/bin/static-import-bridge \
+            life-ustc-static-import:ci ./pipeline.test -test.v -test.timeout=7m
 
       - name: Log in to GHCR
         if: inputs.publish

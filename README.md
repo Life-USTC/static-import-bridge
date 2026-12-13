@@ -1,76 +1,173 @@
 # Static Import Bridge
 
-Imports the SQLite snapshots published by [Life-USTC/static](https://github.com/Life-USTC/static) into the PostgreSQL database used by [Life-USTC/server](https://github.com/Life-USTC/server).
+Bridge imports SQLite snapshots from [Static](https://github.com/Life-USTC/static)
+into the PostgreSQL database owned by [Server](https://github.com/Life-USTC/server).
+One statically linked Go binary runs the webhook, worker, one-shot imports and
+host image updater. The webhook and worker run in separate containers with
+different credentials. They share a durable SQLite queue. **Run one worker
+per queue.**
 
-On `jp-2`, the webhook verifies signed publication notifications and queues them. The worker fetches and verifies the manifest and snapshot, writes through the restricted importer role, and reconciles the current manifest periodically.
+## How a publication reaches Server
 
-The webhook and worker run as separate Bun processes with separate credentials. They share the existing SQLite queue. Run one worker per queue. After a delivery the worker checks for the next item after 500 ms. An empty queue returns it to five-second polling. Failed attempts remain subject to the queue's retry delay.
+1. The webhook checks a signed notification and stores its delivery ID,
+   manifest URL, generation time and SHA-256. HTTP 202 confirms enqueue or an
+   identical repeat. A conflicting use of the same ID returns HTTP 409.
+2. The worker compares the signed identity with the manifest. A matching
+   completed generation can skip the download. Otherwise the worker checks
+   both artifact sizes and SHA-256 digests, expands the gzip stream and
+   atomically publishes each verified file into its cache.
+3. The importer validates source coverage before applying changes. PostgreSQL
+   holds the import advisory lock while the restricted importer checks the
+   generation again, reconciles data and writes the revision, group digests
+   and audit entries in one transaction. Explicitly unavailable semesters
+   retain their previous data. A stale or undated Young observation cannot
+   replace a newer one.
+4. After commit the worker calls Server's authenticated catalog purge endpoint.
+   Server invalidates both the CDN and Workers entrypoint caches. Bridge
+   records the receipt against that generation before marking the job complete.
+   A failed purge leaves the committed generation available for retry.
 
-The worker calls the TypeScript importer directly, records a successful delivery after cache acknowledgement, and recovers interrupted deliveries on restart. Stopping the worker closes its database connection so PostgreSQL rolls back unfinished transactions. Go builds only the standalone host image updater.
+The worker checks for another delivery after 500 ms, polls an idle queue every
+five seconds and reconciles the configured manifest every five minutes while
+idle. A failed delivery retries with backoff for up to five attempts. Each
+attempt has a 45-minute deadline. An interrupted transaction rolls back when
+the connection closes. On restart the worker recovers running claims.
 
-Server owns the PostgreSQL schema, migrations and roles. [server-contract.env](server-contract.env) pins the Server revision used to generate the importer client and test against the real schema and grants. Update the pin when a Server change affects the import contract. CI builds the image, imports a demo SQLite database, and queries PostgreSQL to verify the committed result.
+## Configuration and resource limits
 
-The [worker integration test](tests/integration/pipeline.test.ts) compares [sanitized school records](tests/fixtures/static-loader-source.json) with both the SQLite projection and the committed PostgreSQL rows. It checks section, teacher, room, exam and Young organization links, including a zero-duration schedule and an organization in more than one role. The same assertions run after replay and later generations. Keep these fixtures synthetic and independent of the production mappers.
+| Process | Required configuration |
+| --- | --- |
+| `webhook` | `STATIC_IMPORT_WEBHOOK_SECRET` and an allowed publisher host in `STATIC_IMPORT_ALLOWED_HOST` |
+| `worker` | Restricted importer `DATABASE_URL`, `STATIC_SNAPSHOT_MANIFEST_URL`, `APP_PUBLIC_ORIGIN` and `EDGE_CACHE_PURGE_SECRET` |
+| `load` | Restricted importer and purge settings plus `STATIC_SNAPSHOT_PATH` |
+| `load-manifest` | Restricted importer and purge settings plus `STATIC_SNAPSHOT_MANIFEST_URL` |
 
-The importer runs Bun in low-memory mode. It keeps official profiles compressed until they are needed, preserving the original JSON text and import digests. It releases them before writing teacher relationships. The teacher scan reads five identity fields from each schedule row. New section links and teacher assignments are inserted in batches of up to 128 rows.
+[Compose](deploy/static-import/compose.yml) supplies the publisher settings
+and paths, mounts the queue at `/data` and the worker's cache at `/cache`.
+The image runs as UID and GID 1000. The worker gets one CPU and 2500 MiB
+with no swap. Its Go heap has a soft limit of 1152 MiB by default, leaving
+room for SQLite, native allocations and file caching. An explicit
+`GOMEMLIMIT` overrides the soft limit.
 
-The worker reconciles schedules in batches of up to 500 sections. For a fresh database it checks once under the import lease that the schedule table is empty. Each section belongs to one batch, so subsequent batches can skip reading earlier inserts. If any schedule exists, every batch reconciles existing rows and teacher links.
+The worker reserves space for the incoming SQLite file and compressed copy
+within a 2 GiB cache budget. It evicts older snapshots and removes interrupted
+writes. The active snapshot and its verified compressed retry copy take
+precedence over the budget. One-shot imports leave other generations in place.
 
-Before downloading a new generation, the worker reserves its declared size in a 2 GiB cache budget. It removes interrupted downloads and evicts older snapshots as needed. The active snapshot and its compressed retry copy take precedence over the budget. Standalone CLI imports leave other cached generations in place.
+A long-running worker keeps a bounded set of reference rows and digests from
+its last commit. SQLite table fingerprints, source scope and database state
+must agree before reuse. After restart or whenever the page inventory is
+unavailable the importer can rebuild the plan. For study plans it retains
+only two counts and a digest. The worker verifies each published row count
+and rechecks the digest under the import lock before skipping those documents.
 
-The worker is limited to 2500 MiB of memory with no swap, matching the full-snapshot validation environment. Extra swap can otherwise retain discarded import allocations and cause sustained host-wide paging on small machines.
+The worker reconciles schedules in batches of up to 500 sections.
+The shortcut for a fresh target checks for
+any schedule inside the same locked transaction as the writes. A partially
+populated target always uses reconciliation.
 
-## Testing and releasing across repositories
+## Local validation
 
-| Change | Where it is exercised | Evidence |
-| --- | --- | --- |
-| Collection, partial-source retention and assembly | Static | Offline collectors, SQLite completeness, manifest and signed notification tests |
-| Mapping, generation checks and durable queue | Bridge | Bun queue, webhook and mapping tests against the image |
-| SQLite to PostgreSQL and cache acknowledgement | Bridge | Run that image against the pinned Server migrations and restricted grants; assert committed data, replay and an HTTP purge receipt |
-| Server schema or grant changes | Server | Verify application-facing database behavior and the actual cache endpoint using PostgreSQL fixtures |
-| Host packaging | Bridge | Extract Compose and units from the tested image and resolve both services against the candidate image |
+Use Go 1.26, a C compiler and CGO for SQLite. The release enables SQLite's
+`dbstat` virtual table. A normal local build also works without it.
 
-Bridge runs its database contract suite against its pinned Server schema, migrations and grants on PRs and against Server main on a daily schedule. Select **Test against Server main** in a manual Database contract run to exercise that contract from a Bridge branch. The suite uses the fixture checkout pinned by `SERVER_TEST_HARNESS_REF`. Server CI has no importer dependency. For a schema addition, deploy a backward-compatible migration before advancing
-`server-contract.env` and releasing the importer. A breaking change needs a compatibility window that
-allows the previous importer to run during deployment and rollback. For a new
-snapshot format, deploy a reader compatible with both generations before
-switching the Static publisher. After rollout, follow one delivery through the
-queue, database and cache receipt below.
+```sh
+go mod verify
+go vet ./...
+go test -race -count=1 ./cmd/... ./internal/...
+CGO_CFLAGS="-O2 -g -DSQLITE_ENABLE_DBSTAT_VTAB" go build -o ./static-import-bridge ./cmd/static-import-bridge
+```
+
+The Go database tests skip without a disposable PostgreSQL instance. For the
+complete suite, provision a fresh database with the migrations and grants in
+[server-contract.env](server-contract.env) following the
+[database contract workflow](.github/workflows/database-contract.yml). Set
+`BRIDGE_TEST_DATABASE_URL` to its `life_ustc_importer` connection and
+`BRIDGE_TEST_OWNER_DATABASE_URL` to the fixture owner. Use a new database for
+each run. Owner access is confined to test setup and verification.
+The production binary only reads `DATABASE_URL`.
+
+For a local rehearsal, use a disposable database and invoke
+`STATIC_LOADER_DRY_RUN=true ./static-import-bridge load` with the settings
+above. Dry runs roll back and skip cache invalidation. Only the one-shot
+commands accept `ALLOW_SKIPPING_POST_IMPORT_CACHE_PURGE=true` for a local
+test without purge credentials. They print a JSON report and can also write
+it to `STATIC_LOADER_STATS_FILE`.
+
+## Cross-repository checks
+
+| Check | What it verifies |
+| --- | --- |
+| Static | Collection, partial-source retention, SQLite completeness, manifest and signed publication |
+| [Bridge database contract](.github/workflows/database-contract.yml) | Go race tests, restricted writes and the real CLI against Server fixtures, grants, public serializers and concurrent subscriptions |
+| [Release pipeline](.github/workflows/static-import.yml) | Packaged updater, Compose and units, plus the exact release binary against a separate fresh PostgreSQL database with the production roles |
+| Server | Schema migrations, application behavior and both cache layers behind the purge endpoint |
+
+The [Go pipeline driver](tests/integration/pipeline_test.go) runs read-only
+inside the candidate image under the worker's CPU, memory and swap limits.
+It compares [synthetic source facts](tests/fixtures/static-loader-source.json)
+with the SQLite projection and the committed rows, interrupts a transaction,
+retries a failed purge and verifies later generations and replay. Keep source
+fixtures independent of the production mappers. Test paths in
+[acceptance criteria](contract/specs) are relative to `contract/`.
+
+Server owns migrations, schema and roles. CI uses Bun and Node for Server's
+migration tools and application test harness. The released image contains
+neither toolchain. Pull requests use the pinned Server schema. The daily
+database job and the manual **Test against Server main** option use Server
+main with the harness pinned by `SERVER_TEST_HARNESS_REF`. Update the schema
+pin after a compatible Server migration is deployed. Preserve a rollback
+window for the previous writer. For a new snapshot format, release a reader
+compatible with both formats before switching Static.
 
 ## Following a publication
 
-Use the publisher run's delivery ID to find the row in the queue volume's
-`queue.sqlite` (table `deliveries`). HTTP 202 acknowledges durable enqueue.
-The worker checks the signed SHA and generation against the manifest before
-opening a database transaction. A mismatch retries with backoff up to five
-attempts. If Pages has moved on, the newer delivery or periodic reconciliation
-imports the current manifest. The old delivery can finish as failed.
+Look up the publisher's delivery ID in the `deliveries` table in
+`queue.sqlite`. The webhook's `/healthz` reports queue counts. Worker logs
+give a redacted failure category and reconciliation outcome. If the manifest
+has advanced, the older delivery may fail while a newer delivery or periodic
+reconciliation imports the current publication.
 
-A successful delivery records the raw SHA, generation and outcome in
-`report_json`. `committed` wrote the generation; `unchanged` found it already
-applied. In production both require successful cache invalidation or an existing
-purge receipt. If the database committed but the purge failed, retrying the
-generation completes invalidation. Compare the raw SHA to the Server database's
-`StaticImportState` row with ID `global`. The webhook's `/healthz` shows queue
-counts; use worker logs for the failure reason and reconciliation results.
+Compare the generation and raw SHA-256 in the successful row's `report_json`
+with the `global` row of Server's `StaticImportState`. The outcome
+`committed` means the worker wrote the generation. An `unchanged` outcome
+means it found that generation already applied. In both cases verify a
+matching `purge:catalog:` receipt. Its generation timestamp must match the
+global row's update time. An interrupted purge can be retried safely.
 
-## Image releases and jp-2 deployment
+## Release and rollback
 
-A push to `main` runs the same closed-loop test as a pull request, then pushes the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit SHA and the `main` tag. The first GHCR publication is private by default. Set the package to public before the initial pull on jp-2 so the host can pull it without a registry credential.
+A push to `main` runs the database contract and release pipeline. CI pushes
+the tested image to `ghcr.io/life-ustc/static-import-bridge` under its commit
+SHA. It moves the `main` tag only if the tested commit is still current. The
+host updater pulls every five minutes, preserves the existing queue and cache
+volumes, and removes unused Bridge images after a healthy update. It retains
+images referenced by containers or tagged for other repositories.
 
-On jp-2, pull the image before the handoff. Keep a backup of the active systemd units and the current image for rollback. Stop `static-import-update.timer`, let any running update and import finish, then stop `static-import.service` using the old units. From the new Bridge checkout, install and start the replacement units. The installer extracts Compose, systemd units and the statically linked host updater from the same pulled image. An explicit image pin is persisted for both systemd services. Run the installer again for changes to these host files; the periodic updater replaces container images only. For releases predating bundled deployment files use their matching installer; no Go or Python installation is required on the host. For a pinned installation, pass `STATIC_IMPORT_IMAGE` to the installer as well.
+For a first installation or a change to Compose, the host updater or systemd
+units, keep a backup of the active configuration and record the last healthy
+image SHA. Stop the update timer, let any ongoing update and import finish,
+then stop the service using its installed units. The installer extracts the
+new Compose file, units and updater from the same image. It preserves existing
+credential files. Supply `STATIC_IMPORT_IMAGE` to install a pinned release.
 
 ```sh
-sudo docker pull ghcr.io/life-ustc/static-import-bridge:main
-# After stopping the old timer and service:
 sudo sh deploy/static-import/install.sh
+# Configure webhook.env and importer.env before starting a new installation.
 sudo systemctl start static-import.service
 curl --fail http://127.0.0.1:8787/healthz
 sudo docker compose -f /etc/life-ustc-static-import/compose.yml logs --tail=50 worker
 ```
 
-Confirm the worker reconciles the current manifest and processes a publication, then start `static-import-update.timer`. The timer pulls every five minutes. Compose replaces containers when their image changes and preserves the existing queue and snapshot cache. The existing PostgreSQL network and env files are used for both the initial handoff and subsequent updates.
+After checking one publication and its cache receipt, start
+`static-import-update.timer`. The timer updates container images only.
 
-After a healthy update, the host updater removes older unused local images with the Bridge source label. It retains the deployed image, images referenced by running or stopped containers, and images tagged for other repositories. Each successful update checks for old images, including when the deployed version has stayed the same. Commit-SHA tags in GHCR provide rollback releases.
-
-During the initial handoff, restore the backed-up units and image if the new service fails. After the handoff, pin a known-good release by setting `STATIC_IMPORT_IMAGE=ghcr.io/life-ustc/static-import-bridge:<sha>` in `/etc/life-ustc-static-import/image.env` and running `sudo systemctl start static-import-update.service`. Remove the pin to resume tracking `main`.
+To roll back a container release, set
+`STATIC_IMPORT_IMAGE=ghcr.io/life-ustc/static-import-bridge:<known-good-sha>`
+in `/etc/life-ustc-static-import/image.env` and start
+`static-import-update.service`. Use a compatible writer with the same
+transform revision. The previous Bun release at `cf21b3e` also uses revision
+11 and the same queue schema. Keep the queue, cache and database state
+intact. Check recovery, generation and cache receipt before removing the
+pin to resume tracking `main`. If host files changed, restore their matching
+backup as part of rollback.

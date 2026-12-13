@@ -30,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 docker pull "$image"
-container=$(docker create --entrypoint /bin/true "$image")
+container=$(docker create "$image")
 docker cp "$container:/usr/share/static-import/." "$stage/"
 docker cp "$container:/usr/local/bin/static-import-bridge" "$stage/static-import-bridge"
 STATIC_IMPORT_IMAGE="$image" docker compose -f "$stage/compose.yml" config --no-env-resolution --quiet

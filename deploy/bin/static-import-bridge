@@ -1,2 +1,0 @@
-#!/bin/sh
-exec bun --smol /app/src/runtime/main.ts "$@"

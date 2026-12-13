@@ -4,17 +4,10 @@ import {
   toYoungEventSummary,
   YOUNG_EVENT_SELECT,
 } from "@/features/young/server/young-event-service";
-import { recordStaticImportState } from "@/static-loader/import-state";
 import {
-  syncYoungEvents,
-  syncYoungSnapshot,
-} from "@/static-loader/import-young";
-import type { Snapshot } from "@/static-loader/snapshot";
-import { syncYoungOrganizationSources } from "@/static-loader/young-organization-sources";
-import {
-  loadYoungEvents,
-  type YoungEventBuild,
-} from "@/static-loader/young-plan";
+  importActivities,
+  type SchoolActivity,
+} from "../shared/bridge-publication";
 import type { TestPrismaClient } from "../shared/prisma";
 import { staticImporterTest } from "../shared/static-importer-fixture";
 
@@ -25,49 +18,20 @@ const migrationSql = () =>
     "utf8",
   );
 
-const at = new Date("2030-01-01T00:00:00Z");
-const later = new Date("2030-01-02T00:00:00Z");
-const table = "young_mobile_item_enrolment_list_result_records";
+const day = (offset: number) => new Date(Date.UTC(2026, 3, offset));
+const at = day(1);
+const later = day(2);
 const service = { tags: ["@Young/Service"] };
 
-function plan(
-  id: string,
-  input: Record<string, unknown> = {},
-): YoungEventBuild {
-  const snapshot = {
-    metadata: () => ({ young_events_mode: "full" }),
-    hasTable: (name: string) => name === table,
-    queryAll: () => [
-      {
-        id,
-        itemName: "Source membership fixture",
-        organizer_dictText: "One legacy display label",
-        ...input,
-      },
-    ],
-    queryGrouped: () => new Map(),
-  } as unknown as Snapshot;
-  const result = loadYoungEvents(snapshot)?.[0];
-  if (!result) throw new Error("Missing source fixture plan");
-  return result;
+function plan(id: string, input: SchoolActivity = {}) {
+  return {
+    id,
+    itemName: "Source membership fixture",
+    organizer_dictText: "One legacy display label",
+    ...input,
+  };
 }
-async function apply(
-  db: TestPrismaClient,
-  builds: YoungEventBuild[],
-  sourceAt: Date,
-) {
-  return db.$transaction(async (tx) => {
-    const accepted = await syncYoungSnapshot(tx, builds, sourceAt);
-    if (accepted)
-      await recordStaticImportState(tx, {
-        observedAt: sourceAt,
-        youngSyncedAt: accepted,
-        snapshotSha256: "a".repeat(64),
-        transformRevision: 6,
-      });
-    return accepted;
-  });
-}
+
 async function sources(db: TestPrismaClient) {
   return db.youngEventOrganizationSource.findMany({
     orderBy: [{ eventId: "asc" }, { role: "asc" }, { sourceId: "asc" }],
@@ -126,12 +90,7 @@ async function followFixture(db: TestPrismaClient, eventId: string) {
 it(
   "young-event.organization-source-shadow",
   service,
-  async ({
-    importer,
-    isolatedDatabase: { owner },
-    protocolRuntime,
-    expect,
-  }) => {
+  async ({ isolatedDatabase: { name, owner }, protocolRuntime, expect }) => {
     await protocolRuntime.run(async () => {
       const quotedSourceId = String.raw`quote'\member`;
       const builds = [
@@ -141,7 +100,7 @@ it(
         }),
         plan("8", { sponsor: "shared", organizer: "second" }),
       ];
-      await apply(importer, builds, at);
+      await importActivities(name, at, builds);
       await followFixture(owner, "opaque-event");
       const before = await legacy(owner);
       const ids = new Map(
@@ -199,7 +158,7 @@ it(
           },
         ]),
       );
-      await apply(importer, builds, later);
+      await importActivities(name, later, builds);
       expect(await sources(owner)).toEqual(
         rows.map((row) => ({ ...row, sourceObservedAt: later })),
       );
@@ -222,29 +181,16 @@ it(
 it(
   "young-event.organization-source-reconciliation",
   service,
-  async ({
-    importer,
-    isolatedDatabase: { owner },
-    protocolRuntime,
-    expect,
-  }) => {
+  async ({ isolatedDatabase: { name, owner }, protocolRuntime, expect }) => {
     await protocolRuntime.run(async () => {
-      await apply(
-        importer,
-        [
-          plan("first", { organizer: "shared,first", sponsor: "host" }),
-          plan("second", { organizer: "shared,second", sponsor: "host" }),
-        ],
-        at,
-      );
+      await importActivities(name, at, [
+        plan("first", { organizer: "shared,first", sponsor: "host" }),
+        plan("second", { organizer: "shared,second", sponsor: "host" }),
+      ]);
       // Incomplete evidence can add a valid token but cannot remove old members.
-      await importer.$transaction((tx) =>
-        syncYoungOrganizationSources(
-          tx,
-          [plan("first", { organizer: "new,," })],
-          { sourceObservedAt: later, complete: true },
-        ),
-      );
+      await importActivities(name, later, [
+        plan("first", { organizer: "new,," }),
+      ]);
       const first = await owner.youngEvent.findUniqueOrThrow({
         where: { youngId: "first" },
       });
@@ -254,27 +200,20 @@ it(
           .map((row) => row.sourceId)
           .sort(),
       ).toEqual(["first", "new", "shared"]);
-      await importer.$transaction((tx) =>
-        syncYoungOrganizationSources(
-          tx,
-          [plan("first", { organizer: "partial" })],
-          { sourceObservedAt: later, complete: false },
-        ),
+      // An undated observation cannot update membership, even in a newer publication.
+      const retained = await sources(owner);
+      await importActivities(
+        name,
+        day(3),
+        [plan("first", { organizer: "partial" })],
+        null,
       );
-      expect(
-        (await sources(owner)).filter(
-          (row) => row.eventId === first.id && row.role === "organizer",
-        ),
-      ).toHaveLength(4);
+      expect(await sources(owner)).toEqual(retained);
       // Full known role sets are paired per event, never an IN-list cross product.
-      await apply(
-        importer,
-        [
-          plan("first", { organizer: "second", sponsor: "" }),
-          plan("second", { organizer: "first" }),
-        ],
-        later,
-      );
+      await importActivities(name, day(4), [
+        plan("first", { organizer: "second", sponsor: "" }),
+        plan("second", { organizer: "first" }),
+      ]);
       const second = await owner.youngEvent.findUniqueOrThrow({
         where: { youngId: "second" },
       });
@@ -292,12 +231,11 @@ it(
         ]),
       );
       expect(await sources(owner)).toHaveLength(3);
-      // The codec cannot prove an empty array from absent parent/child data.
-      await apply(
-        importer,
-        [plan("first"), plan("second", { organizer: [] })],
-        new Date("2030-01-03T00:00:00Z"),
-      );
+      // An explicit empty role clears its own members. Unknown roles survive.
+      await importActivities(name, day(5), [
+        plan("first"),
+        plan("second", { organizer: [] }),
+      ]);
       expect(
         (await sources(owner)).map(({ eventId, role, sourceId }) => ({
           eventId,
@@ -308,7 +246,7 @@ it(
         { eventId: first.id, role: "organizer", sourceId: "second" },
         { eventId: second.id, role: "sponsor", sourceId: "host" },
       ]);
-      await apply(importer, [], new Date("2030-01-04T00:00:00Z"));
+      await importActivities(name, day(6), []);
       expect(
         await owner.youngEvent.count({ where: { sourceMissing: true } }),
       ).toBe(2);
@@ -320,51 +258,42 @@ it(
 it(
   "young-event.organization-source-freshness-and-atomicity",
   service,
-  async ({
-    importer,
-    isolatedDatabase: { owner },
-    protocolRuntime,
-    expect,
-  }) => {
+  async ({ isolatedDatabase: { name, owner }, protocolRuntime, expect }) => {
     await protocolRuntime.run(async () => {
-      await apply(
-        importer,
-        [plan("retained", { organizer: "old", sponsor: "host" })],
-        at,
-      );
+      await importActivities(name, at, [
+        plan("retained", { organizer: "old", sponsor: "host" }),
+      ]);
       await followFixture(owner, "retained");
       const before = {
         source: await sources(owner),
         legacy: await legacy(owner),
         events: await owner.youngEvent.findMany(),
       };
-      for (const stale of [undefined, at, new Date(at.getTime() - 1000)]) {
-        expect(
-          await importer.$transaction((tx) =>
-            syncYoungSnapshot(
-              tx,
-              [plan("retained", { organizer: "wrong" })],
-              stale,
-            ),
-          ),
-        ).toBeUndefined();
+      const stale = [null, at, new Date(at.getTime() - 1000)];
+      for (const [index, observed] of stale.entries()) {
+        await importActivities(
+          name,
+          day(index + 2),
+          [plan("retained", { organizer: "wrong" })],
+          observed,
+        );
+        expect(await sources(owner)).toEqual(before.source);
       }
+      // Fail the final state write, after the candidate has replaced both
+      // source sets and scalar fields. This database belongs only to this test.
+      await owner.$executeRawUnsafe(
+        `ALTER TABLE "StaticImportState" ADD CONSTRAINT owned_final_step_fault
+          CHECK ("snapshotGeneratedAt" < TIMESTAMP '2026-04-05 00:00:00')`,
+      );
       await expect(
-        importer.$transaction(async (tx) => {
-          await syncYoungSnapshot(
-            tx,
-            [
-              plan("retained", {
-                organizer: "replacement",
-                itemName: "Must roll back",
-              }),
-              plan("new-event", { sponsor: "new" }),
-            ],
-            later,
-          );
-          throw new Error("Owned final-step fault");
-        }),
-      ).rejects.toThrow("Owned final-step fault");
+        importActivities(name, day(5), [
+          plan("retained", {
+            organizer: "replacement",
+            itemName: "Must roll back",
+          }),
+          plan("new-event", { sponsor: "new" }),
+        ]),
+      ).rejects.toThrow();
       expect({
         source: await sources(owner),
         legacy: await legacy(owner),
@@ -378,14 +307,12 @@ it("young-event.organization-source-permissions", {
   tags: ["@Database/Permissions"],
 }, async ({
   importer,
-  isolatedDatabase: { owner, app, auth, maintenance },
+  isolatedDatabase: { name, owner, app, auth, maintenance },
   protocolRuntime,
   expect,
 }) => {
   await protocolRuntime.run(async () => {
-    await importer.$transaction((tx) =>
-      syncYoungEvents(tx, [plan("permissions")]),
-    );
+    await importActivities(name, at, [plan("permissions")]);
     const event = await owner.youngEvent.findUniqueOrThrow({
       where: { youngId: "permissions" },
     });
@@ -483,23 +410,15 @@ it(
   service,
   async ({
     importer,
-    isolatedDatabase: { owner, connections },
+    isolatedDatabase: { name, owner, connections },
     protocolRuntime,
     expect,
   }) => {
     await protocolRuntime.run(async () => {
       const build = plan("legacy-before-expand", { organizer: "one" });
-      await importer.$transaction((tx) =>
-        syncYoungEvents(tx, [build], { observedAt: at }),
-      );
-      await followFixture(owner, build.youngId);
+      await importActivities(name, at, [build]);
+      await followFixture(owner, build.id);
       const before = await legacy(owner);
-      const control = toYoungEventSummary(
-        await owner.youngEvent.findUniqueOrThrow({
-          where: { youngId: build.youngId },
-          select: YOUNG_EVENT_SELECT,
-        }),
-      );
       const connection = new Client({ connectionString: connections.owner });
       await connection.connect();
       try {
@@ -507,9 +426,15 @@ it(
         // pre-existing restricted roles; no bootstrap rerun may grant access.
         await connection.query('DROP TABLE "YoungEventOrganizationSource"');
         await connection.query(migrationSql());
-        await apply(importer, [build], at);
+        await importActivities(name, later, [build]);
         expect(await importer.youngEventOrganizationSource.count()).toBe(1);
         expect(await legacy(owner)).toEqual(before);
+        const control = toYoungEventSummary(
+          await owner.youngEvent.findUniqueOrThrow({
+            where: { youngId: build.id },
+            select: YOUNG_EVENT_SELECT,
+          }),
+        );
         const readDefaultAcl = () =>
           connection.query(
             `SELECT defaclrole, defaclnamespace, defaclobjtype, defaclacl::text
@@ -588,38 +513,35 @@ it(
         // A down migration requires stopping the new writer first. Legacy reads
         // and the original scalar writer continue with the shadow table absent.
         await connection.query('DROP TABLE "YoungEventOrganizationSource"');
-        await importer.$transaction((tx) =>
-          syncYoungEvents(tx, [build], { observedAt: at }),
-        );
+        await importer.youngEvent.update({
+          where: { youngId: build.id },
+          data: { name: build.itemName },
+        });
         expect(await legacy(owner)).toEqual(before);
         expect(
           toYoungEventSummary(
             await owner.youngEvent.findUniqueOrThrow({
-              where: { youngId: build.youngId },
+              where: { youngId: build.id },
               select: YOUNG_EVENT_SELECT,
             }),
           ),
         ).toEqual(control);
         await expect(
-          apply(
-            importer,
-            [
-              plan(build.youngId, {
-                organizer: "replacement",
-                itemName: "Must not survive",
-              }),
-            ],
-            later,
-          ),
+          importActivities(name, day(3), [
+            plan(build.id, {
+              organizer: "replacement",
+              itemName: "Must not survive",
+            }),
+          ]),
         ).rejects.toThrow();
         expect(await legacy(owner)).toEqual(before);
         expect(
           (
             await owner.youngEvent.findUniqueOrThrow({
-              where: { youngId: build.youngId },
+              where: { youngId: build.id },
             })
           ).name,
-        ).toBe(build.name);
+        ).toBe(build.itemName);
       } finally {
         await connection.end();
       }
@@ -630,7 +552,7 @@ it(
 it(
   "maps all three roles to the same school identity and replaces a changed organizing unit",
   service,
-  async ({ importer, expect }) => {
+  async ({ importer, isolatedDatabase: { name }, expect }) => {
     const youngId = "shared-school-organization";
     const event = plan(youngId, {
       businessDeptId: "01",
@@ -638,7 +560,7 @@ it(
       organizer: "01",
       sponsor: "01",
     });
-    await apply(importer, [event], at);
+    await importActivities(name, at, [event]);
     expect(
       await importer.youngOrganization.findMany({
         select: { sourceId: true, name: true, nameSourceYoungId: true },
@@ -648,25 +570,18 @@ it(
     ]);
     expect(await importer.youngEventOrganizationMember.count()).toBe(3);
 
-    await importer.$transaction((tx) =>
-      syncYoungSnapshot(
-        tx,
-        [
-          plan(youngId, {
-            businessDeptId: "02",
-            businessDeptName: "Class 02",
-          }),
-        ],
-        later,
-        [
-          {
-            sourceId: "01",
-            name: "Class 01 official name",
-            observedAt: new Date(at.getTime() - 1),
-            sha256: "b".repeat(64),
-          },
-        ],
-      ),
+    await importActivities(
+      name,
+      later,
+      [plan(youngId, { businessDeptId: "02", businessDeptName: "Class 02" })],
+      later,
+      [
+        {
+          sourceId: "01",
+          name: "Class 01 official name",
+          observedAt: new Date(at.getTime() - 1),
+        },
+      ],
     );
     expect(
       await importer.youngEventOrganizationMember.findMany({

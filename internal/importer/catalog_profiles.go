@@ -1,0 +1,320 @@
+package importer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"io"
+	"strconv"
+
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
+	"github.com/klauspost/compress/s2"
+)
+
+type OfficialProfile struct {
+	CourseBuild
+	SemesterJwID, CourseJwID int64
+	document                 string
+	compressed               []byte
+	documentSize             int
+	checksum                 uint32
+}
+type CatalogProfiles struct {
+	Courses, Sections                                 []OfficialProfile
+	CourseIdentityConflicts, SectionIdentityConflicts int
+}
+
+// Check the expected length before allocating the reconstructed document.
+// These blocks exist only in the in-memory plan. The database, digests and
+// rollback path always use the original JSON text.
+func (p OfficialProfile) PayloadJSON() (string, error) {
+	if p.compressed == nil {
+		return p.document, nil
+	}
+	length, err := s2.DecodedLen(p.compressed)
+	if err != nil || length != p.documentSize {
+		return "", io.ErrUnexpectedEOF
+	}
+	body, err := s2.Decode(nil, p.compressed)
+	if err != nil {
+		return "", err
+	}
+	if crc32.ChecksumIEEE(body) != p.checksum {
+		return "", errors.New("corrupt profile document")
+	}
+	return string(body), nil
+}
+
+// Reuse the largest scratch buffer. Keep only the exact encoded length of
+// each document and leave small or incompressible records unmodified.
+func (p *OfficialProfile) compact(buf []byte) []byte {
+	if len(p.document) < 2048 || s2.MaxEncodedLen(len(p.document)) < 0 {
+		return buf
+	}
+	doc := []byte(p.document)
+	buf = s2.Encode(buf, doc)
+	if len(buf) < len(doc) {
+		p.compressed = bytes.Clone(buf)
+		p.documentSize = len(doc)
+		p.checksum = crc32.ChecksumIEEE(doc)
+		p.document = ""
+	}
+	return buf
+}
+
+func profileID(value any) (int64, bool) {
+	switch n := value.(type) {
+	case int64:
+		return n, n > 0 && n <= 2147483647
+	case float64:
+		if n > 0 && n <= 2147483647 && n == float64(int64(n)) {
+			return int64(n), true
+		}
+	}
+	return 0, false
+}
+func mapOfficialProfile(row snapshot.Row, section bool, supplement profileObject) *OfficialProfile {
+	id, ok := profileID(row["id"])
+	code, codeIsString := row["code"].(string)
+	document, documentIsString := row["payload_json"].(string)
+	if !ok || !codeIsString || text(code) == "" || text(code) != code || !documentIsString {
+		return nil
+	}
+	var payload map[string]any
+	if supplement != nil {
+		// A section needs only these three identity fields. The ordered
+		// document is also used when supplementing the primary source.
+		payload = map[string]any{"id": supplement.get("id"), "code": supplement.get("code"), "courseId": supplement.get("courseId")}
+	} else if json.Unmarshal([]byte(document), &payload) != nil {
+		return nil
+	}
+	payloadID, hasID := profileID(payload["id"])
+	if !hasID || payloadID != id || payload["code"] != code {
+		return nil
+	}
+	profile := &OfficialProfile{CourseBuild: CourseBuild{JwID: id, Code: code}, document: document}
+	if section {
+		course, ok := profileID(row["courseId"])
+		context := row["semester_id"]
+		if value, ok := context.(string); ok && nonnegativeInteger.MatchString(value) {
+			context, _ = strconv.ParseInt(value, 10, 64)
+		}
+		semester, hasSemester := profileID(context)
+		payloadCourse, hasCourse := profileID(payload["courseId"])
+		if !ok || !hasSemester || !hasCourse || payloadCourse != course {
+			return nil
+		}
+		profile.CourseJwID, profile.SemesterJwID = course, semester
+	} else {
+		name, _ := payload["name"].(map[string]any)
+		profile.NameCN, profile.NameEN = text(name["cn"]), optionalText(name["en"])
+		if profile.NameCN == "" && profile.NameEN != nil {
+			profile.NameCN = *profile.NameEN
+		}
+		if profile.NameCN == "" {
+			profile.NameCN = code
+		}
+		profile.Category = optionalText(payload["courseCategory"])
+		profile.Classify = optionalText(payload["courseClassify"])
+		profile.Type = optionalText(payload["courseType"])
+	}
+	return profile
+}
+func profileIdentity(p OfficialProfile, section bool) string {
+	if section {
+		return strconv.FormatInt(p.SemesterJwID, 10) + ":" + strconv.FormatInt(p.JwID, 10)
+	}
+	return p.Code
+}
+func profilePrimitiveEqual(a, b any) bool {
+	switch a.(type) {
+	case nil, string, float64, bool:
+		return a == b
+	}
+	return false
+}
+func sameProfileCourse(a, b profileObject) bool {
+	left, leftExists := a.lookup("courseId")
+	right, rightExists := b.lookup("courseId")
+	return leftExists == rightExists && profilePrimitiveEqual(left, right)
+}
+
+// Merge only after validating the same identity in both tables. An
+// incompatible fallback is ignored and counted without replacing the primary.
+func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section bool, payload profileObject) (bool, error) {
+	previous, err := known.PayloadJSON()
+	if err != nil {
+		return false, err
+	}
+	preferred, err := parseProfileJSON(previous)
+	if err != nil {
+		return false, err
+	}
+	if payload == nil {
+		payload, err = parseProfileJSON(next.document)
+		if err != nil {
+			return false, err
+		}
+	}
+	if !sameProfileCourse(preferred, payload) {
+		return false, nil
+	}
+	document, err := encodeProfileJSON(supplementProfile(preferred, payload))
+	if err != nil {
+		return false, err
+	}
+	if section {
+		// No other typed section fields depend on the supplemented document.
+		next.document = document
+	} else {
+		merged := mapOfficialProfile(snapshot.Row{"id": next.JwID, "code": next.Code, "payload_json": document}, false, nil)
+		if merged == nil {
+			return false, nil
+		}
+		*next = *merged
+	}
+	return true, nil
+}
+
+func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables []string, section bool) ([]OfficialProfile, int, error) {
+	var scratch []byte
+	combined := map[int64]OfficialProfile{}
+	order := []int64{}
+	owners, blockedKeys := map[string]int64{}, map[string]bool{}
+	blockedIDs := map[int64]bool{}
+	conflicts := 0
+	for _, table := range tables {
+		exists, err := source.HasTable(ctx, table)
+		if err != nil {
+			return nil, conflicts, err
+		}
+		if !exists {
+			continue
+		}
+		// Stage compact candidates without modifying previous sources. A later
+		// duplicate can invalidate an earlier candidate in the same table.
+		count, err := source.RowCount(ctx, table)
+		if err != nil {
+			return nil, conflicts, err
+		}
+		pending := make([]OfficialProfile, 0, count)
+		rejected := map[int64]bool{}
+		seen, invalid := map[int64]bool{}, map[int64]bool{}
+		byKey := map[string]int64{}
+		err = source.Each(ctx, table, func(row snapshot.Row) error {
+			id, validID := profileID(row["id"])
+			known, exists := combined[id]
+			var supplement profileObject
+			if section && exists {
+				document, _ := row["payload_json"].(string)
+				parsed, err := parseProfileJSON(document)
+				if err != nil {
+					invalid[id] = true
+					return nil
+				}
+				supplement = parsed
+			}
+			profile := mapOfficialProfile(row, section, supplement)
+			if profile == nil {
+				if validID {
+					invalid[id] = true
+				} else {
+					conflicts++
+				}
+				return nil
+			}
+			key := profileIdentity(*profile, section)
+			if seen[profile.JwID] {
+				invalid[profile.JwID] = true
+			}
+			if owner, exists := byKey[key]; exists && owner != profile.JwID {
+				invalid[owner], invalid[profile.JwID] = true, true
+			}
+			seen[profile.JwID], byKey[key] = true, profile.JwID
+			if invalid[profile.JwID] {
+				return nil
+			}
+			owner, owned := owners[key]
+			if blockedIDs[profile.JwID] || blockedKeys[key] || (owned && owner != profile.JwID) || (exists && (profileIdentity(known, section) != key || known.Code != profile.Code)) {
+				rejected[profile.JwID] = true
+				return nil
+			}
+			if exists {
+				ok, err := mergeOfficialProfile(known, profile, section, supplement)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					rejected[profile.JwID] = true
+					return nil
+				}
+			}
+			scratch = profile.compact(scratch)
+			pending = append(pending, *profile)
+			return nil
+		})
+		if err != nil {
+			return nil, conflicts, err
+		}
+		conflicts += len(invalid)
+		for id := range invalid {
+			if _, exists := combined[id]; !exists {
+				blockedIDs[id] = true
+			}
+		}
+		for key, id := range byKey {
+			if _, exists := owners[key]; invalid[id] && !exists {
+				blockedKeys[key] = true
+			}
+		}
+		for id := range rejected {
+			if !invalid[id] {
+				conflicts++
+			}
+		}
+		for _, profile := range pending {
+			if invalid[profile.JwID] {
+				continue
+			}
+			if _, exists := combined[profile.JwID]; !exists {
+				order = append(order, profile.JwID)
+			}
+			combined[profile.JwID] = profile
+			owners[profileIdentity(profile, section)] = profile.JwID
+		}
+	}
+	result := make([]OfficialProfile, 0, len(order))
+	for _, id := range order {
+		result = append(result, combined[id])
+	}
+	return result, conflicts, nil
+}
+
+var courseProfileTables = []string{"catalog_teach_course_infos", "jw_catalog_course_infos"}
+var sectionProfileTables = []string{"catalog_teach_lesson_infos", "jw_catalog_lesson_infos"}
+
+func LoadCatalogProfiles(ctx context.Context, source *snapshot.Database) (CatalogProfiles, error) {
+	var result CatalogProfiles
+	var err error
+	result.Courses, result.CourseIdentityConflicts, err = readOfficialProfiles(ctx, source, courseProfileTables, false)
+	if err != nil {
+		return result, err
+	}
+	result.Sections, result.SectionIdentityConflicts, err = readOfficialProfiles(ctx, source, sectionProfileTables, true)
+	return result, err
+}
+func OfficialCourseBuilds(courses []CourseBuild, profiles CatalogProfiles) []CourseBuild {
+	ids, codes := map[int64]bool{}, map[string]bool{}
+	for _, c := range courses {
+		ids[c.JwID], codes[c.Code] = true, true
+	}
+	result := []CourseBuild{}
+	for _, p := range profiles.Courses {
+		if !ids[p.JwID] && !codes[p.Code] {
+			result = append(result, p.CourseBuild)
+		}
+	}
+	return result
+}

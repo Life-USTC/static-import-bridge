@@ -11,8 +11,8 @@
     - Failure rolls back both lifecycle changes and every audit row.
     - Successful reconciliation commits both lifecycle changes and their two events.
     test:
-      file: tests/integration/audit-section-lifecycle.test.ts
-      name: audit.writer-3
+      file: ../internal/importer/lifecycle_integration_test.go
+      name: TestPostgresSectionLifecycle
 - id: audit.importer-young-source-shadow
   category: privacy
   topic: writer
@@ -40,8 +40,8 @@
     - Exactly one retirement event records target, source, snapshot hash, observation time and public
       section ID.
     test:
-      file: tests/integration/audit-section-lifecycle.test.ts
-      name: audit.action-section-retire
+      file: ../internal/importer/lifecycle_integration_test.go
+      name: TestPostgresSectionLifecycle
 - id: audit.action-section-reactivate
   category: privacy
   topic: actions
@@ -55,8 +55,8 @@
     - Exactly one reactivation event records target, source, snapshot hash, observation time, public section
       ID and previous retirement time.
     test:
-      file: tests/integration/audit-section-lifecycle.test.ts
-      name: audit.action-section-reactivate
+      file: ../internal/importer/lifecycle_integration_test.go
+      name: TestPostgresSectionLifecycle
 - id: audit.importer-identity
   category: privacy
   topic: writer

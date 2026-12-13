@@ -6,4 +6,6 @@
 node_modules
 __pycache__
 deploy/static-import/tests
-tests
+tests/*
+!tests/fixtures
+!tests/integration
