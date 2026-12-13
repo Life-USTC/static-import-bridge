@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/valyala/fastjson"
 )
 
 // Profile merges retain JavaScript object property order. Keeping only a map
@@ -35,7 +39,82 @@ func (o *profileObject) set(key string, value any) {
 	}
 	*o = append(*o, pair{key, value})
 }
+
+// Parsed values escape the row callback, including when a later source
+// supplements only part of a document. Keep pooled scratch bounded and copy
+// strings and keys before returning a parser.
+const maxPooledProfileBytes = 128 << 10
+
+var profileParsers fastjson.ParserPool
+
 func parseOrderedJSON(data string) (any, error) {
+	// The fast parser accepts some non-JSON syntax and handles unpaired
+	// surrogates differently. Preserve the standard decoder for Unicode
+	// escapes, invalid UTF-8, oversized documents and deep nesting.
+	if len(data) > maxPooledProfileBytes || strings.Contains(data, `\u`) ||
+		!utf8.ValidString(data) || !json.Valid([]byte(data)) {
+		return decodeOrderedJSON(data)
+	}
+	parser := profileParsers.Get()
+	defer profileParsers.Put(parser)
+	value, err := parser.Parse(data)
+	if err != nil {
+		return decodeOrderedJSON(data)
+	}
+	return copyProfileValue(value)
+}
+
+func copyProfileValue(value *fastjson.Value) (any, error) {
+	switch value.Type() {
+	case fastjson.TypeObject:
+		fields := value.GetObject()
+		out := make(profileObject, 0, fields.Len())
+		var err error
+		fields.Visit(func(key []byte, item *fastjson.Value) {
+			if err != nil {
+				return
+			}
+			var entry any
+			entry, err = copyProfileValue(item)
+			if err == nil {
+				out.set(string(key), entry)
+			}
+		})
+		return out, err
+	case fastjson.TypeArray:
+		items := value.GetArray()
+		out := make([]any, len(items))
+		for i, item := range items {
+			entry, err := copyProfileValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = entry
+		}
+		return out, nil
+	case fastjson.TypeString:
+		return string(value.GetStringBytes()), nil
+	case fastjson.TypeNumber:
+		// Match encoding/json's rounding and range checks, including for
+		// identifiers beyond the exact integer range of a float64.
+		var buf [32]byte
+		n, err := strconv.ParseFloat(string(value.MarshalTo(buf[:0])), 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid profile number")
+		}
+		if n == 0 {
+			return float64(0), nil
+		}
+		return n, nil
+	case fastjson.TypeTrue, fastjson.TypeFalse:
+		return value.GetBool(), nil
+	case fastjson.TypeNull:
+		return nil, nil
+	}
+	return nil, fmt.Errorf("unknown profile value")
+}
+
+func decodeOrderedJSON(data string) (any, error) {
 	d := json.NewDecoder(strings.NewReader(data))
 	value, err := readProfileValue(d)
 	if err != nil {
@@ -182,14 +261,26 @@ func (o profileObject) MarshalJSON() ([]byte, error) {
 	encoded, err := encodeProfileJSON(o)
 	return []byte(encoded), err
 }
-func encodeProfileJSON(value any) (string, error) {
-	var out bytes.Buffer
-	e := json.NewEncoder(&out)
+
+var profileEncodingPool = sync.Pool{New: func() any {
+	out := new(bytes.Buffer)
+	e := json.NewEncoder(out)
 	e.SetEscapeHTML(false)
-	if err := (profileEncoder{&out, e}).write(value); err != nil {
+	return &profileEncoder{out, e}
+}}
+
+func encodeProfileJSON(value any) (string, error) {
+	e := profileEncodingPool.Get().(*profileEncoder)
+	if err := e.write(value); err != nil {
 		return "", err
 	}
-	return literalJSONSeparators(out.String()), nil
+	// String makes a copy, so the next digest can safely reuse the buffer.
+	line := e.out.String()
+	if e.out.Cap() <= maxPooledProfileBytes {
+		e.out.Reset()
+		profileEncodingPool.Put(e)
+	}
+	return literalJSONSeparators(line), nil
 }
 
 // Only unescape actual separators, preserving text containing a literal

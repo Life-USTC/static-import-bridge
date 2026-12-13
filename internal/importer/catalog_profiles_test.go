@@ -189,6 +189,9 @@ func TestSectionSupplementKeepsIdentityAndDocumentOrder(t *testing.T) {
  CREATE TABLE catalog_teach_lesson_infos(id,code,payload_json,courseId,semester_id);
  CREATE TABLE jw_catalog_lesson_infos(id,code,payload_json,courseId,semester_id);
  INSERT INTO catalog_teach_lesson_infos VALUES
+ (NULL,'X','{',9,401),
+ (0,'Y','{',9,401),
+ (4,'D','{"id":4,"code":"D","courseId":9,"invalid":1e9999}',9,401),
  (1,'A','{"id":1,"code":"A","courseId":9,"name":{"cn":"课程"}}',9,401),
  (2,'B','{"id":2,"code":"B","courseId":9}',9,401),
  (3,'C','{"id":3,"code":"C","courseId":9}',9,401);
@@ -208,7 +211,7 @@ func TestSectionSupplementKeepsIdentityAndDocumentOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profiles.SectionIdentityConflicts != 2 || len(profiles.Sections) != 3 {
+	if profiles.SectionIdentityConflicts != 5 || len(profiles.Sections) != 3 {
 		t.Fatalf("unexpected supplement conflicts: %+v", profiles)
 	}
 	for i, want := range []string{
