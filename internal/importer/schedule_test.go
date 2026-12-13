@@ -49,6 +49,21 @@ INSERT INTO jw_ws_schedule_table_datum_result_scheduleList
 	}
 }
 
+func TestScheduleKeyAndDates(t *testing.T) {
+	zero, empty := int64(0), ""
+	withRoom := scheduleKey(1, 2, "2026-01-03", 6, 750, 835, nil, 1, &zero)
+	withoutRoom := scheduleKey(1, 2, "2026-01-03", 6, 750, 835, nil, 1, nil)
+	if withRoom == withoutRoom || withoutRoom != scheduleKey(1, 2, "2026-01-03", 6, 750, 835, &empty, 1, nil) {
+		t.Fatal("missing rooms and empty place names have different identity rules")
+	}
+	for _, input := range []string{"2026-01-03", "2026-01-03 00:00:00", "2026-01-03T08:00:00+08:00"} {
+		slot := MapSchedule(snapshot.Row{"date": input}, nil, nil)
+		if slot.Date == nil || slot.Date.Format("2006-01-02T15:04:05Z07:00") != "2026-01-03T00:00:00Z" || slot.DateText != input {
+			t.Fatalf("lost source date or UTC instant for %q", input)
+		}
+	}
+}
+
 func TestScheduleMergeAndParticipantConflicts(t *testing.T) {
 	row := snapshot.Row{"lessonId": int64(1), "scheduleGroupId": int64(2), "date": "2026-12-03", "weekday": int64(4), "startTime": int64(750), "endTime": int64(925), "weekIndex": int64(1), "periods": 1.5, "exerciseClass": int64(0)}
 	a, b := int64(10), int64(20)

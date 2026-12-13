@@ -62,7 +62,11 @@ func integer(value any) (int64, bool) {
 }
 func date(value any) *time.Time {
 	str := text(value)
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02", "2006-01-02 15:04:05"} {
+	if str == "" {
+		return nil
+	}
+	// Most schedule rows carry a date without a time or offset.
+	for _, layout := range []string{time.DateOnly, time.RFC3339Nano, time.DateTime} {
 		if parsed, err := time.Parse(layout, str); err == nil {
 			return &parsed
 		}

@@ -38,6 +38,39 @@ INSERT INTO jw_ws_schedule_table_datum_result_lessonList_adminclasses VALUES
 	}
 }
 
+func TestAssignmentProjectionRespectsParentAndScope(t *testing.T) {
+	source, err := snapshot.OpenDatabase(academicFixture(t, `
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList ADD COLUMN role;
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList ADD COLUMN weekIndicesMsg;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList VALUES
+ (21,32,NULL,302,NULL,' Second ','CODE-2',2.5,' assistant ',' 1-3 '),
+ (999,33,401,NULL,NULL,'unmatched',NULL,NULL,NULL,NULL),
+ (21,34,401,NULL,NULL,'   ',NULL,NULL,NULL,NULL);
+ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_weekIndices ADD COLUMN value;
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList_weekIndices VALUES
+ (1,32,401,2),(2,32,401,1),(3,32,401,2);
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	items, _, err := LoadTeacherAssignments(t.Context(), source, map[int64]bool{101: true})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected two named assignments, got %d: %v", len(items), err)
+	}
+	first, second := items[0], items[1]
+	if first.TeacherJwID != 301 || first.NameCN == nil || *first.NameCN != "Fixture teacher" || first.Role != nil || first.WeekIndices == nil || len(first.WeekIndices) != 0 {
+		t.Fatalf("first assignment: %+v", first)
+	}
+	if second.NameCN == nil || second.Code == nil || second.Role == nil || second.WeekIndicesMsg == nil || second.Period == nil {
+		t.Fatalf("lost projected fields: %+v", second)
+	}
+	if second.TeacherJwID != 302 || *second.NameCN != "Second" || *second.Code != "CODE-2" || *second.Role != "assistant" ||
+		*second.WeekIndicesMsg != "1-3" || *second.Period != 2.5 || !slices.Equal(second.WeekIndices, []int64{2, 1, 2}) {
+		t.Fatalf("second assignment: %+v", second)
+	}
+}
+
 func TestPostgresLargeJoinSet(t *testing.T) {
 	dsn := os.Getenv("BRIDGE_TEST_OWNER_DATABASE_URL")
 	if dsn == "" {

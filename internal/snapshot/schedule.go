@@ -97,6 +97,7 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 // EachScheduleTeacher excludes unrelated slot payloads and removes exact
 // repeats before they cross the SQLite driver. A teacher can still have
 // multiple identities, names or semesters to resolve in the mapper.
+// The callback borrows its row until it returns.
 func (d *Database) EachScheduleTeacher(ctx context.Context, visit func(Row) error) error {
 	columns, err := d.Fields(ctx, ScheduleTable)
 	if err != nil {
@@ -118,5 +119,5 @@ func (d *Database) EachScheduleTeacher(ctx context.Context, visit func(Row) erro
 	if slices.Contains(columns, "store_id") {
 		query = query.Group(projection).Order("MIN(store_id)")
 	}
-	return eachQuery(ctx, query, visit)
+	return scanQuery(ctx, query, make(Row, len(fields)), visit)
 }

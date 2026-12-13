@@ -80,13 +80,18 @@ type sectionScope struct {
 	selected         map[int64]bool
 	terms            map[int64]bool
 	order, all, exam []int64
+	wroteProfiles    bool
 }
 
 func (p *academicPlan) writeSections(tx *gorm.DB, refs SectionReferences, scope Completeness, changed map[string]bool) (sectionScope, error) {
 	out := sectionScope{ids: map[int64]int64{}, selected: map[int64]bool{}, terms: map[int64]bool{}}
 	sections := slices.DeleteFunc(p.Sections, func(v SectionBuild) bool { return !changed[semesterGroup(v.SemesterJwID)] })
+	var profiles map[int64]*OfficialProfile
+	if changed[officialProfilesGroup] && p.Profiles.SectionIdentityConflicts == 0 && len(sections) == len(p.Sections) {
+		profiles = matchingSectionProfiles(sections, p.Profiles.Sections, refs.Semesters)
+	}
 	for batch := range slices.Chunk(sections, 500) {
-		ids, err := UpsertSections(tx, batch, refs)
+		ids, err := upsertSections(tx, batch, refs, profiles)
 		if err != nil {
 			return out, err
 		}
@@ -106,6 +111,7 @@ func (p *academicPlan) writeSections(tx *gorm.DB, refs SectionReferences, scope 
 			}
 		}
 	}
+	out.wroteProfiles = profiles != nil
 	p.Sections = nil
 	return out, nil
 }

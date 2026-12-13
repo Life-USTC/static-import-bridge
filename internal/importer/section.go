@@ -91,7 +91,7 @@ func floatPointer(value any) *float64 {
 
 type sectionCatalog struct {
 	course                         int64
-	classes                        []snapshot.Row
+	classes                        []CatalogClassName
 	people                         []string
 	examMode, department, language *string
 }
@@ -111,7 +111,29 @@ func mapRequiredPeriods(row snapshot.Row) sectionPeriods {
 	}
 }
 
-func mapSection(lesson, schedule snapshot.Row, required sectionPeriods, weeks []int64, params []snapshot.Row, catalog sectionCatalog) (*SectionBuild, error) {
+type scheduleLesson struct {
+	store int64
+	build SectionBuild
+}
+
+func mapScheduleLesson(row snapshot.Row) *scheduleLesson {
+	store, ok := integer(row["store_id"])
+	if !ok {
+		store = -1
+	}
+	return &scheduleLesson{store: store, build: SectionBuild{
+		Section: Section{
+			BizTypeId: intPointer(row["bizTypeId"]), ActualPeriods: floatPointer(row["actualPeriods"]),
+			StdCount: intPointer(row["stdCount"]), LimitCount: intPointer(row["limitCount"]),
+			SelectedStdCount: intPointer(row["selectedStdCount"]), ScheduleState: optionalText(row["scheduleState"]),
+			SuggestScheduleWeekInfo: optionalText(row["suggestScheduleWeekInfo"]),
+			Remark:                  optionalText(row["remark"]), ScheduleRemark: optionalText(row["scheduleRemark"]),
+		},
+		CampusJwID: intPointer(row["campusId"]), RoomTypeJwID: intPointer(row["roomTypeId"]),
+	}}
+}
+
+func mapSection(lesson snapshot.Row, schedule *scheduleLesson, required sectionPeriods, weeks []int64, params []snapshot.Row, catalog sectionCatalog) (*SectionBuild, error) {
 	id, ok := integer(lesson["id"])
 	code := text(lesson["code"])
 
@@ -119,29 +141,33 @@ func mapSection(lesson, schedule snapshot.Row, required sectionPeriods, weeks []
 	if !ok || code == "" || !hasSemester {
 		return nil, nil
 	}
-	row := Section{JwID: id, Code: code, CatalogAdminClasses: []CatalogClassName{}}
-	row.BizTypeId = intPointer(schedule["bizTypeId"])
+	var build SectionBuild
+	if schedule != nil {
+		build = schedule.build
+	} else {
+		// A present lesson can deliberately omit either count.
+		build.StdCount = intPointer(lesson["stdCount"])
+		build.LimitCount = intPointer(lesson["limitCount"])
+	}
+	row := &build.Section
+	row.JwID, row.Code = id, code
 	row.Credits = floatPointer(lesson["credits"])
 	row.Period = intPointer(lesson["period"])
 	row.RequiredWeeks = required.weeks
 	for _, class := range catalog.classes {
-		name := text(class["cn"])
-		if name == "" {
+		if class.NameCN == "" {
 			return nil, fmt.Errorf("catalog class for section %d has no name", id)
 		}
-		row.CatalogAdminClasses = append(row.CatalogAdminClasses, CatalogClassName{name, optionalText(class["en"])})
+	}
+	row.CatalogAdminClasses = catalog.classes
+	if row.CatalogAdminClasses == nil {
+		row.CatalogAdminClasses = []CatalogClassName{}
 	}
 	row.PeriodsPerWeek = floatPointer(lesson["periodsPerWeek"])
 	if row.PeriodsPerWeek == nil {
 		row.PeriodsPerWeek = required.perWeek
 	}
 	row.TimesPerWeek = required.timesPerWeek
-	counts := lesson
-	if schedule != nil {
-		counts = schedule
-	}
-	row.StdCount = intPointer(counts["stdCount"])
-	row.LimitCount = intPointer(counts["limitCount"])
 	row.GraduateAndPostgraduate = boolean(lesson["graduateAndPostgraduate"])
 	row.DateTimePlaceText = optionalText(lesson["dateTimePlaceText"])
 	if catalog.people != nil {
@@ -152,7 +178,6 @@ func mapSection(lesson, schedule snapshot.Row, required sectionPeriods, weeks []
 			}
 		}
 	}
-	row.ActualPeriods = floatPointer(schedule["actualPeriods"])
 	if row.ActualPeriods == nil {
 		row.ActualPeriods = required.total
 	}
@@ -168,29 +193,22 @@ func mapSection(lesson, schedule snapshot.Row, required sectionPeriods, weeks []
 	row.MachinePeriods = required.machine
 	row.DesignPeriods = required.design
 	row.TestPeriods = required.test
-	row.ScheduleState = optionalText(schedule["scheduleState"])
 	row.SuggestScheduleWeeks = weeks
-	row.SuggestScheduleWeekInfo = optionalText(schedule["suggestScheduleWeekInfo"])
 	if len(params) > 0 {
 		row.ScheduleJsonParams = params
 	}
-	row.SelectedStdCount = intPointer(schedule["selectedStdCount"])
-	row.Remark = optionalText(schedule["remark"])
-	row.ScheduleRemark = optionalText(schedule["scheduleRemark"])
-	return &SectionBuild{
-		Section: row, CourseJwID: catalog.course, SemesterJwID: semester,
-		CampusJwID: intPointer(schedule["campusId"]), RoomTypeJwID: intPointer(schedule["roomTypeId"]),
-		ExamModeName: catalog.examMode, OpenDepartmentCode: catalog.department, TeachLanguageName: catalog.language,
-	}, nil
+	build.CourseJwID, build.SemesterJwID = catalog.course, semester
+	build.ExamModeName, build.OpenDepartmentCode, build.TeachLanguageName = catalog.examMode, catalog.department, catalog.language
+	return &build, nil
 }
 
 func LoadSections(ctx context.Context, source *snapshot.Database, minSemester int64, parentCourses map[int64]int64, teacherIDs map[TeacherNameKey]int64) ([]SectionBuild, []SectionTeacherPair, error) {
 	const jw = "jw_ws_schedule_table_datum_result_lessonList"
 	const catalog = "catalog_teach_lesson_list_for_teach"
-	schedules := map[int64]snapshot.Row{}
-	if err := source.Each(ctx, jw, func(row snapshot.Row) error {
+	schedules := map[int64]*scheduleLesson{}
+	if err := source.EachBorrowed(ctx, jw, func(row snapshot.Row) error {
 		if id, ok := integer(row["id"]); ok {
-			schedules[id] = row
+			schedules[id] = mapScheduleLesson(row)
 		}
 		return nil
 	}); err != nil {
@@ -208,7 +226,9 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 	if err != nil {
 		return nil, nil, err
 	}
-	classes, err := groupedRows(ctx, source, catalog+"_adminClasses")
+	classes, err := groupedChildren(ctx, source, catalog+"_adminClasses", func(row snapshot.Row) CatalogClassName {
+		return CatalogClassName{NameCN: text(row["cn"]), NameEN: optionalText(row["en"])}
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -249,9 +269,9 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 			id = -1
 		}
 		schedule := schedules[id]
-		store, ok := integer(schedule["store_id"])
-		if !ok {
-			store = -1
+		store := int64(-1)
+		if schedule != nil {
+			store = schedule.store
 		}
 		// LoadCourses already resolved the first course child for this parent.
 		details := sectionCatalog{
@@ -293,6 +313,35 @@ func stringReference(ids map[string]int64, key *string, description string) (*in
 	return &id, nil
 }
 func UpsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences) (map[int64]int64, error) {
+	return upsertSections(tx, builds, refs, nil)
+}
+
+// A complete, unambiguous match lets PostgreSQL store the profile with the
+// very same course and semester IDs that the section write resolves. Partial
+// inputs still need the independent database checks and conflict accounting.
+func matchingSectionProfiles(sections []SectionBuild, profiles []OfficialProfile, semesters map[int64]int64) map[int64]*OfficialProfile {
+	if len(sections) == 0 || len(sections) != len(profiles) {
+		return nil
+	}
+	byID := make(map[int64]*OfficialProfile, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		if byID[p.JwID] != nil {
+			return nil
+		}
+		byID[p.JwID] = p
+	}
+	// ValidateMappedSections has already rejected duplicate section IDs.
+	for _, section := range sections {
+		p := byID[section.JwID]
+		if p == nil || p.CourseJwID != section.CourseJwID || p.SemesterJwID != section.SemesterJwID || semesters[section.SemesterJwID] == 0 {
+			return nil
+		}
+	}
+	return byID
+}
+
+func upsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences, profiles map[int64]*OfficialProfile) (map[int64]int64, error) {
 	rows := make([]Section, 0, len(builds))
 	for _, build := range builds {
 		row := build.Section
@@ -323,5 +372,28 @@ func UpsertSections(tx *gorm.DB, builds []SectionBuild, refs SectionReferences) 
 		}
 		rows = append(rows, row)
 	}
-	return upsertJWRows(tx, rows, "Section", []string{"code", "bizTypeId", "period", "requiredWeeks", "timesPerWeek", "stdCount", "limitCount", "selectedStdCount", "credits", "periodsPerWeek", "actualPeriods", "theoryPeriods", "practicePeriods", "experimentPeriods", "machinePeriods", "designPeriods", "testPeriods", "dateTimePlaceText", "scheduleState", "suggestScheduleWeekInfo", "remark", "scheduleRemark", "graduateAndPostgraduate", "catalogAdminClasses", "dateTimePlacePersonText", "suggestScheduleWeeks", "scheduleJsonParams", "courseId", "semesterId", "campusId", "examModeId", "openDepartmentId", "teachLanguageId", "roomTypeId"}, func(row Section) int64 { return row.JwID })
+	columns := []string{
+		"code", "bizTypeId", "period", "requiredWeeks", "timesPerWeek", "stdCount", "limitCount",
+		"selectedStdCount", "credits", "periodsPerWeek", "actualPeriods", "theoryPeriods", "practicePeriods",
+		"experimentPeriods", "machinePeriods", "designPeriods", "testPeriods", "dateTimePlaceText",
+		"scheduleState", "suggestScheduleWeekInfo", "remark", "scheduleRemark", "graduateAndPostgraduate",
+		"catalogAdminClasses", "dateTimePlacePersonText", "suggestScheduleWeeks", "scheduleJsonParams",
+		"courseId", "semesterId", "campusId", "examModeId", "openDepartmentId", "teachLanguageId", "roomTypeId",
+	}
+	if profiles == nil {
+		return upsertJWRows(tx, rows, "Section", columns, func(row Section) int64 { return row.JwID })
+	}
+	type profiledSection struct {
+		Section
+		Document string `gorm:"column:officialProfile;type:jsonb"`
+	}
+	batch := make([]profiledSection, len(rows))
+	for i, row := range rows {
+		doc, err := profiles[row.JwID].PayloadJSON()
+		if err != nil {
+			return nil, err
+		}
+		batch[i] = profiledSection{row, doc}
+	}
+	return upsertJWRows(tx, batch, "Section", append(columns, "officialProfile"), func(row profiledSection) int64 { return row.JwID })
 }

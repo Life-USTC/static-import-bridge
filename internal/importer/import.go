@@ -153,10 +153,16 @@ func (p *importPlan) apply(ctx context.Context, tx *gorm.DB, source *snapshot.Da
 		return fmt.Errorf("sections: %w", err)
 	}
 	if changed[officialProfilesGroup] && len(p.Profiles.Courses)+len(p.Profiles.Sections)+p.Profiles.CourseIdentityConflicts+p.Profiles.SectionIdentityConflicts > 0 {
+		var combined int
+		if sections.wroteProfiles {
+			combined = len(p.Profiles.Sections)
+			p.Profiles.Sections = nil
+		}
 		counts, err := UpsertOfficialProfiles(tx, p.Profiles, blocked)
 		if err != nil {
 			return fmt.Errorf("official profiles: %w", err)
 		}
+		counts.Sections += combined
 		report.Reconciliation.OfficialProfiles = &counts
 	}
 	p.Profiles = CatalogProfiles{}

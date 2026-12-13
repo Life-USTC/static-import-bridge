@@ -1,9 +1,8 @@
 package importer
 
 import (
-	"strings"
-
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type ProfileStats struct {
@@ -58,25 +57,39 @@ type profileUpdate struct {
 	document string
 }
 
-// Bounded CASE updates use the ORM's parameter binding and change only the JSON
-// column. Missing targets are never inserted; identical documents avoid writes.
-// Pass a concrete model so GORM does not try to infer a schema by formatting
-// the entire update map, including every JSON document, as a diagnostic.
+// Bind each document once for both comparison and assignment. PostgreSQL's
+// UPDATE FROM needs at most one matching source row per target.
+type profileValues []profileUpdate
+
+func (profileValues) Name() string                      { return "FROM" }
+func (rows profileValues) MergeClause(c *clause.Clause) { c.Expression = rows }
+func (rows profileValues) Build(b clause.Builder) {
+	b.WriteString("(VALUES ")
+	seen := make(map[int64]bool, len(rows))
+	for _, row := range rows {
+		if seen[row.id] {
+			continue // Preserve the first matching profile in this batch.
+		}
+		if len(seen) > 0 {
+			b.WriteByte(',')
+		}
+		seen[row.id] = true
+		b.WriteByte('(')
+		b.AddVar(b, row.id)
+		b.WriteString("::bigint,")
+		b.AddVar(b, row.document)
+		b.WriteString("::jsonb)")
+	}
+	b.WriteString(") AS incoming(target, document)")
+}
+
 func updateProfiles(tx *gorm.DB, rows []profileUpdate) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	var sql strings.Builder
-	args, ids := []any{}, []int64{}
-	sql.WriteString("CASE id")
-	for _, row := range rows {
-		sql.WriteString(" WHEN ? THEN ?::jsonb")
-		args = append(args, row.id, row.document)
-		ids = append(ids, row.id)
-	}
-	sql.WriteString(" END")
-	value := gorm.Expr(sql.String(), args...)
-	return tx.Where("id IN ?", ids).Where(`"officialProfile" IS DISTINCT FROM ?`, value).Update("officialProfile", value).Error
+	return tx.Clauses(profileValues(rows)).
+		Where(`id = incoming.target AND "officialProfile" IS DISTINCT FROM incoming.document`).
+		Update("officialProfile", gorm.Expr("incoming.document")).Error
 }
 
 func UpsertOfficialProfiles(tx *gorm.DB, profiles CatalogProfiles, conflicts map[int64]bool) (ProfileStats, error) {

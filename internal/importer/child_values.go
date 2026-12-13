@@ -74,6 +74,19 @@ func groupedRows(ctx context.Context, source *snapshot.Database, table string) (
 	return rows, err
 }
 
+// Keep the source order and duplicates for each parent. Only projected
+// values survive the callback, so the scanner can reuse its row map.
+func groupedChildren[T any](ctx context.Context, source *snapshot.Database, table string, project func(snapshot.Row) T) (map[int64][]T, error) {
+	rows := make(map[int64][]T)
+	err := source.EachBorrowed(ctx, table, func(row snapshot.Row) error {
+		if parent, ok := integer(row["parent_store_id"]); ok {
+			rows[parent] = append(rows[parent], project(row))
+		}
+		return nil
+	})
+	return rows, err
+}
+
 func groupedNames(ctx context.Context, source *snapshot.Database, table string) (map[int64][]string, error) {
 	names := make(map[int64][]string)
 	err := source.EachChildValue(ctx, table, "cn", func(key, value any) {

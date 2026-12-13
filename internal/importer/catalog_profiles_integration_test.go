@@ -114,6 +114,20 @@ func TestPostgresOfficialProfiles(t *testing.T) {
 			if changedCount != 1 {
 				t.Fatal("changed profile was not written before rollback")
 			}
+			rows := []profileUpdate{
+				{courseIDs[5101], `{"label":"? $1 '中文'"}`},
+				{courseIDs[5101], `{"label":"duplicate"}`},
+			}
+			if err := updateProfiles(inner.Model(&Course{}), rows); err != nil {
+				return err
+			}
+			var label string
+			if err := inner.Model(&Course{}).Select(`"officialProfile"->>'label'`).Where("id = ?", courseIDs[5101]).Scan(&label).Error; err != nil {
+				return err
+			}
+			if label != "? $1 '中文'" {
+				t.Fatalf("first profile did not retain its text: %q", label)
+			}
 			return abort
 		}); !errors.Is(err, abort) {
 			return err
