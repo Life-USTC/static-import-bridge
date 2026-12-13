@@ -22,7 +22,14 @@ func (w Worker) Run(ctx context.Context) error {
 	if err := w.Queue.Recover(ctx); err != nil {
 		return errors.New("cannot recover interrupted deliveries")
 	}
+	hints, stop := watchQueue(w.Queue.directory)
+	defer stop()
+	return w.poll(ctx, hints)
+}
+
+func (w Worker) poll(ctx context.Context, hints <-chan struct{}) error {
 	var reconcileAt time.Time
+	var poll <-chan time.Time
 	for ctx.Err() == nil {
 		outcome, err := w.once(ctx, !time.Now().Before(reconcileAt))
 		if ctx.Err() != nil {
@@ -33,17 +40,24 @@ func (w Worker) Run(ctx context.Context) error {
 			// is recovered before the next claim.
 			return errors.New("cannot persist delivery state")
 		}
-		wait := 5 * time.Second
 		if outcome != "" {
 			reconcileAt = time.Now().Add(5 * time.Minute)
-			if outcome != "reconciled" {
+		}
+		// An early hint can lead to an empty claim. Keep the original
+		// poll due, especially the short check after a completed job.
+		if poll == nil || outcome != "" {
+			wait := 5 * time.Second
+			if outcome != "" && outcome != "reconciled" {
 				wait = 500 * time.Millisecond
 			}
+			poll = time.After(wait)
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(wait):
+		case <-hints:
+		case <-poll:
+			poll = nil
 		}
 	}
 	return nil
