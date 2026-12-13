@@ -13,6 +13,7 @@ import (
 // observation or official document payloads.
 type AcademicCache struct {
 	previous atomic.Pointer[academicReference]
+	young    atomic.Pointer[validatedYoung]
 }
 
 type academicReference struct {

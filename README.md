@@ -71,6 +71,13 @@ unavailable the importer can rebuild the plan. For study plans it retains
 only two counts and a digest. The worker verifies each published row count
 and rechecks the digest under the import lock before skipping those documents.
 
+For a complete Young snapshot the worker retains the validated activity count,
+source clock, generation and table digests. It can skip mapping activities only
+when every Young table and fetch receipt still matches, the source clock is
+identical and the locked database still has that generation and clock.
+Missing history tables, partial snapshots or a competing import restore full
+validation. The cache never retains activity details or raw observations.
+
 The worker reconciles schedules in batches of up to 500 sections. It inserts
 up to 1,000 new slots at a time, then uses their returned IDs to write up
 to 1,500 teacher links per insert. Existing slots keep their IDs and have
