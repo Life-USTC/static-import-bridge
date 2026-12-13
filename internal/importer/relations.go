@@ -49,10 +49,33 @@ type joinPair struct {
 	B int64 `gorm:"column:B;primaryKey"`
 }
 
+// Teacher identity and assignment history use the same parent and source
+// columns. Validate the identity after selecting the relevant lesson scope.
+type assignmentSource struct {
+	store                          int64
+	teacher, person, semester, age *int64
+	name                           string
+	code, department, role, weeks  *string
+	period                         *float64
+}
+
+func mapAssignment(row snapshot.Row) assignmentSource {
+	store, ok := integer(row["store_id"])
+	if !ok {
+		store = -1
+	}
+	return assignmentSource{
+		store: store, teacher: intPointer(row["teacherId"]), person: intPointer(row["personId"]),
+		semester: intPointer(row["semester_id"]), age: intPointer(row["age"]),
+		name: text(row["name"]), code: optionalText(row["code"]), department: optionalText(row["departmentCode"]),
+		role: optionalText(row["role"]), weeks: optionalText(row["weekIndicesMsg"]), period: floatPointer(row["period"]),
+	}
+}
+
 func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, imported map[int64]bool) ([]TeacherAssignmentBuild, []AdminClassSectionPair, error) {
 	const lessonTable = "jw_ws_schedule_table_datum_result_lessonList"
 	const assignmentTable = lessonTable + "_teacherAssignmentList"
-	assignments, err := groupedRows(ctx, source, assignmentTable)
+	assignments, err := groupedChildren(ctx, source, assignmentTable, mapAssignment)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -81,29 +104,24 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 			return nil
 		}
 		for _, row := range assignments[parent] {
-			teacher, ok := integer(row["teacherId"])
-			name := text(row["name"])
-			if name != "" && !ok {
-				return fmt.Errorf("named teacher assignment has no upstream identity")
-			}
-			if name == "" || !ok {
+			if row.name == "" {
 				continue
 			}
-			store, ok := integer(row["store_id"])
-			if !ok {
-				store = -1
+			if row.teacher == nil {
+				return fmt.Errorf("named teacher assignment has no upstream identity")
 			}
-			indices := weeks[store]
+			indices := weeks[row.store]
 			if indices == nil {
 				indices = []int64{}
 			}
+			name := row.name
 			result = append(result, TeacherAssignmentBuild{
 				TeacherAssignment: TeacherAssignment{
-					Role: optionalText(row["role"]), Period: floatPointer(row["period"]),
-					WeekIndices: indices, WeekIndicesMsg: optionalText(row["weekIndicesMsg"]),
+					Role: row.role, Period: row.period,
+					WeekIndices: indices, WeekIndicesMsg: row.weeks,
 				},
-				SectionJwID: section, TeacherJwID: teacher, LessonTypeJwID: types[store], TitleJwID: titles[store],
-				Code: optionalText(row["code"]), NameCN: &name, DepartmentCode: optionalText(row["departmentCode"]),
+				SectionJwID: section, TeacherJwID: *row.teacher, LessonTypeJwID: types[row.store], TitleJwID: titles[row.store],
+				Code: row.code, NameCN: &name, DepartmentCode: row.department,
 			})
 		}
 		for _, id := range classes[parent] {

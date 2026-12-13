@@ -9,8 +9,8 @@ import (
 
 func TestSectionFieldPrecedence(t *testing.T) {
 	lesson := snapshot.Row{"id": int64(1), "code": "S1", "semester_id": int64(401), "stdCount": int64(20), "limitCount": int64(30), "period": int64(48), "credits": 1.5}
-	children := sectionCatalog{course: 201, classes: []snapshot.Row{{"cn": "Class"}}, people: []string{"Place", ""}}
-	schedule := snapshot.Row{"id": int64(1)}
+	children := sectionCatalog{course: 201, classes: []CatalogClassName{{NameCN: "Class"}}, people: []string{"Place", ""}}
+	schedule := mapScheduleLesson(snapshot.Row{"id": int64(1)})
 	required := mapRequiredPeriods(snapshot.Row{"total": 1.5, "weeks": int64(16), "periodsPerWeek": 2.5})
 	section, err := mapSection(lesson, schedule, required, []int64{1}, nil, children)
 	if err != nil || section == nil {
@@ -29,7 +29,7 @@ func TestSectionFieldPrecedence(t *testing.T) {
 	if err != nil || section.StdCount == nil || *section.StdCount != 20 || section.ActualPeriods == nil || *section.ActualPeriods != 48 {
 		t.Fatal("catalog fallback")
 	}
-	children.classes = []snapshot.Row{{"cn": " "}}
+	children.classes = []CatalogClassName{{}}
 	if _, err = mapSection(lesson, nil, sectionPeriods{}, nil, nil, children); err == nil {
 		t.Fatal("nameless catalog class accepted")
 	}
@@ -64,6 +64,11 @@ func TestWeekListPresenceAndOrder(t *testing.T) {
 
 func TestSectionCatalogParentSelection(t *testing.T) {
 	source, err := snapshot.OpenDatabase(academicFixture(t, `
+ALTER TABLE catalog_teach_lesson_list_for_teach_adminClasses ADD COLUMN cn;
+ALTER TABLE catalog_teach_lesson_list_for_teach_adminClasses ADD COLUMN en;
+INSERT INTO catalog_teach_lesson_list_for_teach_adminClasses VALUES
+ (1,11,401,' Class A ',NULL),(2,11,401,'Class B',' B '),(3,11,401,'Class A',NULL),(4,12,401,NULL,NULL);
+INSERT INTO jw_ws_schedule_table_datum_result_lessonList VALUES(105,22,401,29,99,100,101);
 INSERT INTO catalog_teach_lesson_list_for_teach_course VALUES (11,202,'LATER','Later course');
 ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_requiredPeriodInfo ADD COLUMN theory;
 ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_requiredPeriodInfo ADD COLUMN test;
@@ -94,6 +99,14 @@ CREATE INDEX reverse_teachers ON catalog_teach_lesson_list_for_teach_teacherAssi
 		t.Fatalf("sections: %+v %v", sections, err)
 	}
 	s := sections[0]
+	if s.RoomTypeJwID == nil || *s.RoomTypeJwID != 27 || s.StdCount == nil || *s.StdCount != 20 || s.LimitCount == nil || *s.LimitCount != 30 {
+		t.Fatalf("wrong lesson linked to section: %+v", s)
+	}
+	classes := s.CatalogAdminClasses
+	if len(classes) != 3 || classes[0].NameCN != "Class A" || classes[0].NameEN != nil || classes[2] != classes[0] ||
+		classes[1].NameCN != "Class B" || classes[1].NameEN == nil || *classes[1].NameEN != "B" {
+		t.Fatalf("catalog classes: %+v", classes)
+	}
 	if s.TheoryPeriods == nil || *s.TheoryPeriods != 2.5 || s.TestPeriods != nil {
 		t.Fatalf("first period information: %+v", s)
 	}

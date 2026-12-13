@@ -225,7 +225,7 @@ func mapTeacherContact(row snapshot.Row) teacherContact {
 
 func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, error) {
 	const assignmentsTable = "jw_ws_schedule_table_datum_result_lessonList_teacherAssignmentList"
-	assignments, err := groupedRows(ctx, source, assignmentsTable)
+	assignments, err := groupedChildren(ctx, source, assignmentsTable, mapAssignment)
 	if err != nil {
 		return TeacherPlan{}, err
 	}
@@ -233,11 +233,22 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	catalogAssignments, err := groupedRows(ctx, source, "catalog_teach_lesson_list_for_teach_teacherAssignmentList")
+	type catalogAssignment struct {
+		semester            *int64
+		name                string
+		english, department *string
+	}
+	catalogAssignments, err := groupedChildren(ctx, source, "catalog_teach_lesson_list_for_teach_teacherAssignmentList", func(row snapshot.Row) catalogAssignment {
+		return catalogAssignment{intPointer(row["semester_id"]), text(row["cn"]), optionalText(row["en"]), optionalText(row["departmentCode"])}
+	})
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	occurrences := make([]TeacherOccurrence, 0, 2*len(assignments))
+	count := 0
+	for _, group := range assignments {
+		count += len(group)
+	}
+	occurrences := make([]TeacherOccurrence, 0, 2*count)
 	seen := map[[3]int64]bool{}
 	err = source.EachScheduleTeacher(ctx, func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
@@ -271,26 +282,20 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 			return nil
 		}
 		for _, row := range assignments[parent] {
-			name := text(row["name"])
-			id, hasID := integer(row["teacherId"])
-			if name != "" && !hasID {
-				return errors.New("teacher assignment is missing teacherId")
-			}
-			if name == "" || !hasID {
+			if row.name == "" {
 				continue
 			}
-			semester, ok := integer(row["semester_id"])
-			if !ok {
-				semester, _ = integer(lesson["semester_id"])
+			if row.teacher == nil {
+				return errors.New("teacher assignment is missing teacherId")
 			}
-			store, ok := integer(row["store_id"])
-			if !ok {
-				store = -1
+			semester, _ := integer(lesson["semester_id"])
+			if row.semester != nil {
+				semester = *row.semester
 			}
-			contact := contacts[store]
+			contact := contacts[row.store]
 			occurrences = append(occurrences, TeacherOccurrence{section, semester, Teacher{
-				JwID: id, NameCN: name, PersonID: intPointer(row["personId"]), Code: optionalText(row["code"]),
-				Age: intPointer(row["age"]), DepartmentCode: optionalText(row["departmentCode"]),
+				JwID: *row.teacher, NameCN: row.name, PersonID: row.person, Code: row.code,
+				Age: row.age, DepartmentCode: row.department,
 				Email: contact.email, Telephone: contact.telephone, Mobile: contact.mobile, Address: contact.address,
 				Postcode: contact.postcode, QQ: contact.qq, Wechat: contact.wechat,
 			}})
@@ -308,15 +313,14 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 			return nil
 		}
 		for _, row := range catalogAssignments[parent] {
-			name := text(row["cn"])
-			if name == "" {
+			if row.name == "" {
 				continue
 			}
-			semester, ok := integer(row["semester_id"])
-			if !ok {
-				semester, _ = integer(lesson["semester_id"])
+			semester, _ := integer(lesson["semester_id"])
+			if row.semester != nil {
+				semester = *row.semester
 			}
-			catalog = append(catalog, CatalogTeacherOccurrence{section, semester, name, optionalText(row["en"]), optionalText(row["departmentCode"])})
+			catalog = append(catalog, CatalogTeacherOccurrence{section, semester, row.name, row.english, row.department})
 		}
 		return nil
 	})
