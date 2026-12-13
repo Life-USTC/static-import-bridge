@@ -90,6 +90,34 @@ CREATE INDEX reverse_order ON catalog_teach_lesson_infos(id,code,courseId,semest
 	}
 }
 
+func TestSupplementedSectionsOwnTheirDocuments(t *testing.T) {
+	var compressor profileCompressor
+	var profiles []OfficialProfile
+	var expected []string
+	for i, sample := range []struct {
+		value      string
+		compressed bool
+	}{
+		{strings.Repeat("a", 256), false}, // Still seeding the dictionary.
+		{strings.Repeat("b", 17<<10), true},
+		{strings.Repeat("c", 8<<10), true},
+		{"short", false},
+	} {
+		next := OfficialProfile{document: "unmerged"}
+		ok, err := compressor.supplement(&next, true, profileObject{{"title", sample.value}}, profileObject{{"extra", true}})
+		if err != nil || !ok || (next.compressed != nil) != sample.compressed {
+			t.Fatalf("unexpected merged section %d: %v", i, err)
+		}
+		profiles = append(profiles, next)
+		expected = append(expected, `{"extra":true,"title":"`+sample.value+`"}`)
+	}
+	for i, p := range profiles {
+		if got, err := p.PayloadJSON(); err != nil || got != expected[i] {
+			t.Fatalf("encoder or dictionary reuse changed section %d: %v", i, err)
+		}
+	}
+}
+
 func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
 	original := strings.Repeat("课程介绍", 4096)
 	first := OfficialProfile{document: original}

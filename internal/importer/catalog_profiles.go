@@ -68,19 +68,24 @@ type profileCompressor struct {
 }
 
 func (c *profileCompressor) compact(p *OfficialProfile) {
-	if len(p.document) < 128 || s2.MaxEncodedLen(len(p.document)) < 0 {
-		return
+	c.compress(p, []byte(p.document))
+}
+
+// The input may belong to the pooled JSON encoder. Copy the dictionary seed
+// and any retained block before returning. On false the caller keeps the text.
+func (c *profileCompressor) compress(p *OfficialProfile, doc []byte) bool {
+	if len(doc) < 128 || s2.MaxEncodedLen(len(doc)) < 0 {
+		return false
 	}
 	if c.dictionary == nil {
-		n := min(len(p.document), s2.MaxDictSize-len(c.seed))
-		c.seed = append(c.seed, p.document[:n]...)
+		n := min(len(doc), s2.MaxDictSize-len(c.seed))
+		c.seed = append(c.seed, doc[:n]...)
 		if len(c.seed) < 16<<10 {
-			return
+			return false
 		}
 		c.dictionary = s2.MakeDict(c.seed, nil)
 		c.seed = nil
 	}
-	doc := []byte(p.document)
 	c.scratch = c.dictionary.Encode(c.scratch, doc)
 	if len(c.scratch) < len(doc) {
 		p.compressed = bytes.Clone(c.scratch)
@@ -88,7 +93,9 @@ func (c *profileCompressor) compact(p *OfficialProfile) {
 		p.documentSize = len(doc)
 		p.checksum = crc32.ChecksumIEEE(doc)
 		p.document = ""
+		return true
 	}
+	return false
 }
 
 func profileID(value any) (int64, bool) {
@@ -170,7 +177,7 @@ func sameProfileCourse(a, b profileObject) bool {
 
 // Merge only after validating the same identity in both tables. An
 // incompatible fallback is ignored and counted without replacing the primary.
-func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section bool, payload profileObject) (bool, error) {
+func (c *profileCompressor) merge(known OfficialProfile, next *OfficialProfile, section bool, payload profileObject) (bool, error) {
 	previous, err := known.PayloadJSON()
 	if err != nil {
 		return false, err
@@ -185,27 +192,34 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 			return false, err
 		}
 	}
-	return supplementOfficialProfile(next, section, preferred, payload)
+	return c.supplement(next, section, preferred, payload)
 }
 
-func supplementOfficialProfile(next *OfficialProfile, section bool, preferred, payload profileObject) (bool, error) {
+func (c *profileCompressor) supplement(next *OfficialProfile, section bool, preferred, payload profileObject) (bool, error) {
 	if !sameProfileCourse(preferred, payload) {
 		return false, nil
 	}
-	document, err := encodeProfileJSON(supplementProfile(preferred, payload))
+	value := supplementProfile(preferred, payload)
+	if section {
+		// Section identity is already verified. Only courses need the merged
+		// document as a string to rebuild typed fields.
+		err := withProfileJSON(value, func(doc []byte) {
+			if !c.compress(next, doc) {
+				next.document = string(doc)
+			}
+		})
+		return err == nil, err
+	}
+	document, err := encodeProfileJSON(value)
 	if err != nil {
 		return false, err
 	}
-	if section {
-		// No other typed section fields depend on the supplemented document.
-		next.document = document
-	} else {
-		merged := mapOfficialProfile(snapshot.Row{"id": next.JwID, "code": next.Code, "payload_json": document}, nil)
-		if merged == nil {
-			return false, nil
-		}
-		*next = *merged
+	merged := mapOfficialProfile(snapshot.Row{"id": next.JwID, "code": next.Code, "payload_json": document}, nil)
+	if merged == nil {
+		return false, nil
 	}
+	*next = *merged
+	c.compact(next)
 	return true, nil
 }
 
@@ -233,7 +247,7 @@ func pairedSectionProfiles(ctx context.Context, source *snapshot.Database) ([]Of
 			first.SemesterJwID != next.SemesterJwID || first.Code != next.Code {
 			return mismatch
 		}
-		merged, err := supplementOfficialProfile(next, true, preferred, fallback)
+		merged, err := compressor.supplement(next, true, preferred, fallback)
 		if err != nil {
 			return err
 		}
@@ -241,7 +255,6 @@ func pairedSectionProfiles(ctx context.Context, source *snapshot.Database) ([]Of
 			return mismatch
 		}
 		seen[first.JwID] = true
-		compressor.compact(next)
 		profiles = append(profiles, *next)
 		return nil
 	})
@@ -324,7 +337,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 				return nil
 			}
 			if exists && !reuse {
-				ok, err := mergeOfficialProfile(known, profile, section, sectionPayload)
+				ok, err := compressor.merge(known, profile, section, sectionPayload)
 				if err != nil {
 					return err
 				}
@@ -332,8 +345,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 					rejected[profile.JwID] = true
 					return nil
 				}
-			}
-			if !reuse {
+			} else if !reuse {
 				compressor.compact(profile)
 			}
 			pending = append(pending, *profile)
