@@ -49,10 +49,10 @@ with no swap. Its Go heap has a soft limit of 1152 MiB by default, leaving
 room for SQLite, native allocations and file caching. An explicit
 `GOMEMLIMIT` overrides the soft limit.
 
-The worker reserves space for the incoming SQLite file within a 2 GiB cache
-budget. It evicts older snapshots and removes interrupted writes. The active
-snapshot and its verified compressed retry copy take precedence over the
-budget. One-shot imports leave other generations in place.
+The worker reserves space for the incoming SQLite file and compressed copy
+within a 2 GiB cache budget. It evicts older snapshots and removes interrupted
+writes. The active snapshot and its verified compressed retry copy take
+precedence over the budget. One-shot imports leave other generations in place.
 
 A long-running worker keeps a bounded set of reference rows and digests from
 its last commit. SQLite table fingerprints, source scope and database state

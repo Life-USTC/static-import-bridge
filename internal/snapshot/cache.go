@@ -30,7 +30,10 @@ func Reserve(ctx context.Context, dir string, m Manifest, limit int64) error {
 	if err != nil {
 		return err
 	}
+	// The first download needs space for both artifacts even when neither
+	// exists yet. Subtract separately so their sum cannot overflow int64.
 	remaining := max(0, limit-m.Snapshot.Size)
+	remaining = max(0, remaining-m.Compressed.Size)
 	raw := m.Snapshot.SHA256 + ".sqlite"
 	compressed := m.Compressed.SHA256 + ".sqlite.gz"
 	var older []os.FileInfo
@@ -39,7 +42,7 @@ func Reserve(ctx context.Context, dir string, m Manifest, limit int64) error {
 			return err
 		}
 		name := entry.Name()
-		if name == raw || !entry.Type().IsRegular() || (!cacheEntry.MatchString(name) && !interrupted.MatchString(name)) {
+		if name == raw || name == compressed || !entry.Type().IsRegular() || (!cacheEntry.MatchString(name) && !interrupted.MatchString(name)) {
 			continue
 		}
 		if strings.HasSuffix(name, ".partial") || interrupted.MatchString(name) {
@@ -52,11 +55,7 @@ func Reserve(ctx context.Context, dir string, m Manifest, limit int64) error {
 		if err != nil {
 			return err
 		}
-		if name == compressed {
-			remaining = max(0, remaining-info.Size())
-		} else {
-			older = append(older, info)
-		}
+		older = append(older, info)
 	}
 	slices.SortStableFunc(older, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) })
 	for _, entry := range older {
