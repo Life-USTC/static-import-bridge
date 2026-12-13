@@ -1,7 +1,9 @@
 package importer
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"maps"
 	"os"
 	"path/filepath"
@@ -74,6 +76,7 @@ func TestDeployedGroupDigests(t *testing.T) {
 		}
 	}
 }
+
 func TestDigestOrderingMatchesUTF16(t *testing.T) {
 	values := []string{"", "a", "ab", "\uE000", "😀", "𐀀", "\uD7FF", "\uFFFF", "𐀀z", "𐀀A", "\\u2029", "\u2029", "🧪", "\U0010FFFF", "中文", "\x00"}
 	for _, a := range values {
@@ -83,6 +86,20 @@ func TestDigestOrderingMatchesUTF16(t *testing.T) {
 				t.Fatalf("wrong order for %q and %q", a, b)
 			}
 		}
+	}
+}
+
+func TestGroupDigestPreservesFramingAndUnicodeOrder(t *testing.T) {
+	long := strings.Repeat("中", 2300)
+	lines := []string{"\uE000", long, "", "😀", "a", "\U0010FFFF", "a", "\x00"}
+	ordered := []string{"", "\x00", "a", "a", long, "😀", "\U0010FFFF", "\uE000"}
+	digest := newGroupHash()
+	digest.add(nil)
+	digest.add(lines)
+	digest.add([]string{"z"})
+	want := sha256.Sum256([]byte("[][" + strings.Join(ordered, "\n") + "\n][z\n]"))
+	if got := digest.sum(); got != hex.EncodeToString(want[:]) {
+		t.Fatalf("unexpected digest %s, want %x", got, want)
 	}
 }
 

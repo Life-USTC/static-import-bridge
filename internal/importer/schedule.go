@@ -516,11 +516,23 @@ func reconcileScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int
 	type pair struct{ scheduleID, teacherID int64 }
 	for batch := range slices.Chunk(links, 1000) {
 		ids := make([]int64, len(batch))
+		consecutive := true
 		for i, slot := range batch {
 			ids[i] = slot.scheduleID
+			if i > 0 && (ids[i] <= ids[i-1] || ids[i] != ids[i-1]+1) {
+				consecutive = false
+			}
+		}
+		// A bounded index range avoids a table scan for long IN lists just
+		// after bulk loading. A gap must never expose another slot to deletion.
+		var query *gorm.DB
+		if consecutive {
+			query = tx.Where(`"A" BETWEEN ? AND ?`, ids[0], ids[len(ids)-1])
+		} else {
+			query = tx.Where(`"A" IN ?`, ids)
 		}
 		var rows []ScheduleTeacher
-		if err := tx.Where(`"A" IN ?`, ids).Find(&rows).Error; err != nil {
+		if err := query.Find(&rows).Error; err != nil {
 			return err
 		}
 		previous := make(map[pair]ScheduleTeacher, len(rows))
