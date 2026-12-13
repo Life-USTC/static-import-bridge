@@ -40,7 +40,10 @@ func TestArtifactWritebackRanges(t *testing.T) {
 }
 
 func TestArtifactWritebackFailure(t *testing.T) {
-	for _, issue := range []syscall.Errno{syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EINVAL, syscall.EPERM, syscall.EACCES, syscall.ENOSPC, syscall.EIO} {
+	for _, issue := range []syscall.Errno{
+		syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EINVAL, syscall.EPERM, syscall.EACCES,
+		syscall.EINTR, syscall.EAGAIN, syscall.ENOSPC, syscall.EIO,
+	} {
 		t.Run(issue.Error(), func(t *testing.T) {
 			f, err := os.CreateTemp(t.TempDir(), "")
 			if err != nil {

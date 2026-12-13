@@ -34,8 +34,9 @@ func (w *writebackFile) Write(p []byte) (int, error) {
 		switch err := w.submit(int(w.file.Fd()), w.submitted, writebackRange, syncFileRangeWrite); err {
 		case nil:
 			w.submitted += writebackRange
-		case syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EINVAL, syscall.EPERM, syscall.EACCES:
-			// A filesystem or sandbox may not support the hint. Stop asking.
+		case syscall.ENOSYS, syscall.EOPNOTSUPP, syscall.EINVAL, syscall.EPERM, syscall.EACCES,
+			syscall.EINTR, syscall.EAGAIN:
+			// Do not retry an unsupported, denied or interrupted hint.
 			w.submit = nil
 			return n, nil
 		default:
