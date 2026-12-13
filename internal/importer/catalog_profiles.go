@@ -94,7 +94,7 @@ func profileID(value any) (int64, bool) {
 	}
 	return 0, false
 }
-func mapOfficialProfile(row snapshot.Row, section bool, supplement profileObject) *OfficialProfile {
+func mapOfficialProfile(row snapshot.Row, section profileObject) *OfficialProfile {
 	id, ok := profileID(row["id"])
 	code, codeIsString := row["code"].(string)
 	document, documentIsString := row["payload_json"].(string)
@@ -102,10 +102,10 @@ func mapOfficialProfile(row snapshot.Row, section bool, supplement profileObject
 		return nil
 	}
 	var payload map[string]any
-	if supplement != nil {
+	if section != nil {
 		// A section needs only these three identity fields. The ordered
 		// document is also used when supplementing the primary source.
-		payload = map[string]any{"id": supplement.get("id"), "code": supplement.get("code"), "courseId": supplement.get("courseId")}
+		payload = map[string]any{"id": section.get("id"), "code": section.get("code"), "courseId": section.get("courseId")}
 	} else if json.Unmarshal([]byte(document), &payload) != nil {
 		return nil
 	}
@@ -114,7 +114,7 @@ func mapOfficialProfile(row snapshot.Row, section bool, supplement profileObject
 		return nil
 	}
 	profile := &OfficialProfile{CourseBuild: CourseBuild{JwID: id, Code: code}, document: document}
-	if section {
+	if section != nil {
 		course, ok := profileID(row["courseId"])
 		context := row["semester_id"]
 		if value, ok := context.(string); ok && nonnegativeInteger.MatchString(value) {
@@ -188,7 +188,7 @@ func mergeOfficialProfile(known OfficialProfile, next *OfficialProfile, section 
 		// No other typed section fields depend on the supplemented document.
 		next.document = document
 	} else {
-		merged := mapOfficialProfile(snapshot.Row{"id": next.JwID, "code": next.Code, "payload_json": document}, false, nil)
+		merged := mapOfficialProfile(snapshot.Row{"id": next.JwID, "code": next.Code, "payload_json": document}, nil)
 		if merged == nil {
 			return false, nil
 		}
@@ -224,24 +224,24 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 		byKey := map[string]int64{}
 		err = source.Each(ctx, table, func(row snapshot.Row) error {
 			id, validID := profileID(row["id"])
+			if !validID {
+				conflicts++
+				return nil
+			}
 			known, exists := combined[id]
-			var supplement profileObject
-			if section && exists {
+			var sectionPayload profileObject
+			if section {
 				document, _ := row["payload_json"].(string)
 				parsed, err := parseProfileJSON(document)
 				if err != nil {
 					invalid[id] = true
 					return nil
 				}
-				supplement = parsed
+				sectionPayload = parsed
 			}
-			profile := mapOfficialProfile(row, section, supplement)
+			profile := mapOfficialProfile(row, sectionPayload)
 			if profile == nil {
-				if validID {
-					invalid[id] = true
-				} else {
-					conflicts++
-				}
+				invalid[id] = true
 				return nil
 			}
 			key := profileIdentity(*profile, section)
@@ -261,7 +261,7 @@ func readOfficialProfiles(ctx context.Context, source *snapshot.Database, tables
 				return nil
 			}
 			if exists {
-				ok, err := mergeOfficialProfile(known, profile, section, supplement)
+				ok, err := mergeOfficialProfile(known, profile, section, sectionPayload)
 				if err != nil {
 					return err
 				}
