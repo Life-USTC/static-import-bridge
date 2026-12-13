@@ -131,7 +131,7 @@ export async function checkImportedFacts(pool: Pool) {
   ).toEqual(examRooms);
   expect(
     await rows(`
-    SELECT e."youngId", e.name, e."isActive", e."moduleCode", e."activityStatusCode",
+    SELECT e."youngId", e.name, e."isActive", e."moduleCode", e.module, e."activityStatusCode",
            e."signupStatusCode", e."rawJson"
     FROM "YoungEvent" e WHERE e."youngId"='fixture-session'
   `),
@@ -141,6 +141,7 @@ export async function checkImportedFacts(pool: Pool) {
       name: session.itemName,
       isActive: false,
       moduleCode: session.module,
+      module: "美育",
       activityStatusCode: String(session.itemStatus),
       signupStatusCode: String(session.applyStatus),
       rawJson: session,

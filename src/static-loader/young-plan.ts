@@ -7,6 +7,15 @@ const SERIES_ITEMS = "young_student_series_items";
 const TITLE_HISTORY = "young_student_title_history";
 const EVENT_PAYLOADS = "young_event_payloads";
 
+// Only a known school code determines the display label. Preserve all other source text.
+const MODULE_LABELS = new Map([
+  ["d", "德育"],
+  ["z", "智育"],
+  ["t", "体育"],
+  ["m", "美育"],
+  ["l", "劳育"],
+]);
+
 /** Only successful Young fetches carry this timestamp; unrelated builders preserve it. */
 export function youngSnapshotSyncedAt(snapshot: Snapshot): Date | undefined {
   const metadata = snapshot.metadata();
@@ -283,6 +292,7 @@ function mapYoungEventRow(
       ? raw.businessDeptId.trim()
       : undefined;
   const unitName = raw.businessDeptName ?? raw.bussinessDeptName;
+  const moduleCode = asString(row.module);
 
   return {
     youngId,
@@ -296,7 +306,7 @@ function mapYoungEventRow(
           : undefined,
     },
     categoryCode: asString(row.itemCategory),
-    moduleCode: asString(row.module),
+    moduleCode,
     formCode: asString(row.form),
     activityLevelCode: asString(row.activityLevel),
     departmentId: asString(row.businessDeptId),
@@ -333,7 +343,8 @@ function mapYoungEventRow(
     description: asString(row.baseContent),
     participationNotes: asString(row.conceive),
     activityLevel: asString(row.activityLevel_dictText),
-    module: asString(row.module_dictText),
+    module:
+      MODULE_LABELS.get(moduleCode ?? "") ?? asString(row.module_dictText),
     form: asString(row.form_dictText),
     grades: asString(row.nj),
     sponsor: asString(row.sponsor_dictText),
