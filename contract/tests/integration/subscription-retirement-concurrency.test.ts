@@ -1,6 +1,7 @@
+import { Client } from "pg";
 import { describe } from "vitest";
 import { mutateUserSectionSubscriptionsInTransaction } from "@/features/subscriptions/server/subscription-write-model";
-import { reconcileSectionPresence } from "@/static-loader/section-lifecycle";
+import { importPublication } from "../shared/bridge-publication";
 import { createDeferred } from "../shared/deferred";
 import type { TestPrismaClient } from "../shared/prisma";
 import { staticImporterTest as it } from "../shared/static-importer-fixture";
@@ -47,6 +48,23 @@ async function waitForBackendLock(
   }
 }
 
+async function waitForImporterLock(
+  observer: TestPrismaClient,
+  kind: "relation" | "advisory",
+) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const rows = await observer.$queryRaw`
+      SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+      WHERE a.datname = current_database() AND a.usename = 'life_ustc_importer'
+        AND NOT l.granted AND l.locktype = ${kind}
+        AND (l.locktype = 'advisory' OR l.relation = '"AuditLog"'::regclass)
+    `;
+    if (Array.isArray(rows) && rows.length) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Bridge did not wait on the expected " + kind + " lock");
+}
+
 async function createFixture(
   fixturePrisma: TestPrismaClient,
   options: { subscribedToFirst: boolean },
@@ -56,15 +74,15 @@ async function createFixture(
   return fixturePrisma.$transaction(async (tx) => {
     const semester = await tx.semester.create({
       data: {
-        jwId: numericMarker,
-        code: marker,
+        jwId: 401,
+        code: "202501",
         nameCn: marker,
       },
     });
     const course = await tx.course.create({
       data: {
-        jwId: numericMarker,
-        code: marker,
+        jwId: 201,
+        code: "FIXTURE",
         nameCn: marker,
       },
     });
@@ -73,7 +91,7 @@ async function createFixture(
       sections.push(
         await tx.section.create({
           data: {
-            jwId: numericMarker + offset,
+            jwId: offset === 2 ? 101 : numericMarker + offset,
             code: `${marker}-${offset}`,
             courseId: course.id,
             semesterId: semester.id,
@@ -97,8 +115,12 @@ describe("Section subscription retirement linearization", () => {
   it("rejects newly retired candidates while preserving existing relations", {
     tags: ["@Subscription/Service"],
   }, async ({
-    isolatedDatabase: { owner: fixturePrisma, app: subscriberPrisma },
-    importer: importerPrisma,
+    isolatedDatabase: {
+      name,
+      connections,
+      owner: fixturePrisma,
+      app: subscriberPrisma,
+    },
     protocolRuntime,
     expect,
   }) => {
@@ -106,12 +128,11 @@ describe("Section subscription retirement linearization", () => {
       const fixture = await createFixture(fixturePrisma, {
         subscribedToFirst: true,
       });
-      const importerLocked = createDeferred();
-      const releaseImporter = createDeferred();
+      const audit = new Client({ connectionString: connections.owner });
       const subscriberPidReady = createDeferred();
       const retiredAt = new Date("2026-07-18T04:00:00.000Z");
       let subscriberPid = 0;
-      let importer: Promise<void> | undefined;
+      let importer: ReturnType<typeof importPublication> | undefined;
       let subscriber:
         | Promise<
             Awaited<
@@ -120,21 +141,16 @@ describe("Section subscription retirement linearization", () => {
           >
         | undefined;
 
+      await audit.connect();
       try {
-        importer = importerPrisma.$transaction(async (tx) => {
-          await reconcileSectionPresence(tx, {
-            observedAt: retiredAt,
-            scopedSemesterIds: [fixture.semester.id],
-            seenSectionJwIds: [fixture.sections[2].jwId],
-            snapshotSha256: "importer-first",
-          });
-          importerLocked.resolve();
-          await releaseImporter.promise;
-        });
+        // Hold the audit insert after the real importer acquires the
+        // lifecycle locks. The subscriber must wait for that transaction.
+        await audit.query('BEGIN; LOCK TABLE "AuditLog" IN SHARE MODE');
+        importer = importPublication(name, retiredAt);
         await waitForSignal(
-          importerLocked.promise,
+          waitForImporterLock(fixturePrisma, "relation"),
           importer,
-          "Lifecycle transaction completed before acquiring its advisory locks",
+          "Retirement failed to reach the audit insert",
         );
 
         subscriber = subscriberPrisma.$transaction(async (tx) => {
@@ -165,7 +181,7 @@ describe("Section subscription retirement linearization", () => {
           "Subscription mutation did not wait for the lifecycle advisory lock",
         );
 
-        releaseImporter.resolve();
+        await audit.query("ROLLBACK");
         await importer;
         const result = await subscriber;
 
@@ -190,7 +206,7 @@ describe("Section subscription retirement linearization", () => {
           },
         ]);
       } finally {
-        releaseImporter.resolve();
+        await audit.end();
         await settleOperations(importer, subscriber);
       }
     });
@@ -199,8 +215,7 @@ describe("Section subscription retirement linearization", () => {
   it("lets a subscriber that owns the advisory lock commit before retirement", {
     tags: ["@Subscription/Service"],
   }, async ({
-    isolatedDatabase: { owner: fixturePrisma, app: subscriberPrisma },
-    importer: importerPrisma,
+    isolatedDatabase: { name, owner: fixturePrisma, app: subscriberPrisma },
     protocolRuntime,
     expect,
   }) => {
@@ -210,11 +225,9 @@ describe("Section subscription retirement linearization", () => {
       });
       const subscriberMutated = createDeferred();
       const releaseSubscriber = createDeferred();
-      const importerPidReady = createDeferred();
       const retiredAt = new Date("2026-07-18T05:00:00.000Z");
-      let importerPid = 0;
       let subscriber: Promise<void> | undefined;
-      let importer: Promise<void> | undefined;
+      let importer: ReturnType<typeof importPublication> | undefined;
 
       try {
         let mutationResult:
@@ -240,30 +253,10 @@ describe("Section subscription retirement linearization", () => {
           "Subscription transaction completed before acquiring its advisory lock",
         );
 
-        importer = importerPrisma.$transaction(async (tx) => {
-          const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`
-          SELECT pg_backend_pid()::integer AS pid
-        `;
-          importerPid = backend.pid;
-          importerPidReady.resolve();
-          await reconcileSectionPresence(tx, {
-            observedAt: retiredAt,
-            scopedSemesterIds: [fixture.semester.id],
-            seenSectionJwIds: [
-              fixture.sections[1].jwId,
-              fixture.sections[2].jwId,
-            ],
-            snapshotSha256: "subscriber-first",
-          });
-        });
+        importer = importPublication(name, retiredAt);
         await waitForSignal(
-          importerPidReady.promise,
+          waitForImporterLock(fixturePrisma, "advisory"),
           importer,
-          "Lifecycle transaction completed before exposing its backend PID",
-        );
-        await waitForBackendLock(
-          fixturePrisma,
-          importerPid,
           "Retirement did not wait for the subscription advisory lock",
         );
 

@@ -2,8 +2,8 @@
 package snapshot
 
 import (
+	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 type Artifact struct {
@@ -133,19 +135,30 @@ func (r contextReader) Read(p []byte) (int, error) {
 	}
 	return r.reader.Read(p)
 }
-func valid(ctx context.Context, path string, a Artifact) bool {
+
+// FileIdentity hashes a local SQLite input with the same cancellation and
+// identity rules as a previously downloaded artifact.
+func FileIdentity(ctx context.Context, path string) (Artifact, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return Artifact{}, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || info.Size() != a.Size {
+	hash := sha256.New()
+	n, err := io.Copy(hash, contextReader{ctx, file})
+	if err != nil {
+		return Artifact{}, err
+	}
+	return Artifact{SHA256: hex.EncodeToString(hash.Sum(nil)), Size: n}, nil
+}
+
+func valid(ctx context.Context, path string, a Artifact) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != a.Size {
 		return false
 	}
-	hash := sha256.New()
-	_, err = io.Copy(hash, contextReader{ctx, file})
-	return err == nil && hex.EncodeToString(hash.Sum(nil)) == a.SHA256
+	identity, err := FileIdentity(ctx, path)
+	return err == nil && identity == a
 }
 func publish(ctx context.Context, dir, path string, reader io.Reader, a Artifact) error {
 	file, err := os.CreateTemp(dir, ".snapshot-*")
@@ -156,7 +169,8 @@ func publish(ctx context.Context, dir, path string, reader io.Reader, a Artifact
 	defer file.Close()
 	hash := sha256.New()
 	// Bound both downloads and gzip expansion to the declared artifact size.
-	n, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(contextReader{ctx, reader}, a.Size+1))
+	limited := io.LimitReader(contextReader{ctx, reader}, a.Size+1)
+	n, err := io.CopyBuffer(io.MultiWriter(file, hash), limited, make([]byte, 256<<10))
 	if err != nil {
 		return err
 	}
@@ -214,7 +228,9 @@ func Materialize(ctx context.Context, client *http.Client, manifestURL, cache st
 		return "", err
 	}
 	defer file.Close()
-	reader, err := gzip.NewReader(file)
+	// The compressed snapshot is hundreds of megabytes even for metadata
+	// changes. A buffered byte reader avoids repeated small file reads.
+	reader, err := gzip.NewReader(bufio.NewReaderSize(file, 128<<10))
 	if err != nil {
 		return "", err
 	}

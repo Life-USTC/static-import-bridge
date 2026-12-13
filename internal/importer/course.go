@@ -1,13 +1,10 @@
 package importer
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 	"gorm.io/gorm"
@@ -25,17 +22,12 @@ type CourseOccurrence struct {
 	Course   CourseBuild
 }
 
-func metadataKey(c CourseBuild) []uint16 {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode([]any{c.NameCN, c.NameEN, c.Category, c.ClassType, c.Classify, c.Education, c.Gradation, c.Type})
-	// JSON.stringify leaves these separators literal, and compares UTF-16 units.
-	key := strings.TrimSuffix(out.String(), "\n")
-	key = strings.ReplaceAll(key, `\u2028`, "\u2028")
-	key = strings.ReplaceAll(key, `\u2029`, "\u2029")
-	return utf16.Encode([]rune(key))
+// Same-semester ties use the published JSON tuple and JavaScript sort order.
+func metadataKey(c CourseBuild) string {
+	key, _ := encodeProfileJSON([]any{c.NameCN, c.NameEN, c.Category, c.ClassType, c.Classify, c.Education, c.Gradation, c.Type})
+	return key
 }
+
 func SelectLatestCourses(occurrences []CourseOccurrence) ([]CourseBuild, error) {
 	byID := map[int64]CourseOccurrence{}
 	byCode := map[string]int64{}
@@ -49,7 +41,7 @@ func SelectLatestCourses(occurrences []CourseOccurrence) ([]CourseBuild, error) 
 		if exists && old.Course.Code != c.Code {
 			return nil, fmt.Errorf("course %d has conflicting codes", c.JwID)
 		}
-		if !exists || item.Semester > old.Semester || (item.Semester == old.Semester && slices.Compare(metadataKey(c), metadataKey(old.Course)) > 0) {
+		if !exists || item.Semester > old.Semester || (item.Semester == old.Semester && compareWire(metadataKey(c), metadataKey(old.Course)) > 0) {
 			byID[c.JwID] = item
 		}
 	}

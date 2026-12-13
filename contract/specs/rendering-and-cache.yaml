@@ -9,8 +9,8 @@
     then:
     - A committed static import purges both the zone and Workers entrypoint layers.
     test:
-      file: tests/unit/static-loader/post-import-cache-purge.test.ts
-      name: rendering-and-cache.cache-layers-and-invalidation-5
+      file: ../internal/importer/delivery_integration_test.go
+      name: TestPostgresDeliveryRecovery
 - id: rendering-and-cache.cache-layers-and-invalidation-6
   category: consistency
   topic: cache-layers-and-invalidation
@@ -23,8 +23,8 @@
     then:
     - A failed purge fails the sync; rerunning the same already-committed snapshot retries the purge.
     test:
-      file: tests/unit/static-loader/cache-purge-cli-policy.test.ts
-      name: rendering-and-cache.cache-layers-and-invalidation-6
+      file: ../tests/integration/pipeline_test.go
+      name: TestWorker
 - id: rendering-and-cache.cache-layers-and-invalidation-12
   category: consistency
   topic: cache-layers-and-invalidation
@@ -37,5 +37,5 @@
     then:
     - The run reports failure for the entrypoint layer and does not send the secret to an unconfigured origin.
     test:
-      file: tests/unit/static-loader/post-import-cache-purge.test.ts
-      name: rendering-and-cache.cache-layers-and-invalidation-12
+      file: ../internal/importer/delivery_integration_test.go
+      name: TestPurgeRequiresConfiguredOriginAndSecret

@@ -45,7 +45,7 @@ func LoadAdminClasses(ctx context.Context, source *snapshot.Database) ([]AdminCl
 		if exists && old.item.Code != nil && item.Code != nil && *old.item.Code != *item.Code {
 			return fmt.Errorf("admin class %d has conflicting codes", id)
 		}
-		if !exists || newer(semester, item.key(), old.semester, old.item.key()) {
+		if !exists || newer(semester, item, old.semester, old.item) {
 			selected[id] = occurrence{semester, item}
 		}
 		return nil

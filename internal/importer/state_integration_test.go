@@ -24,6 +24,21 @@ func TestPostgresStateTransactions(t *testing.T) {
 	}
 	pool, _ := db.DB()
 	defer pool.Close()
+	// Probe the deployed advisory key independently in both directions.
+	const legacy = "SELECT pg_try_advisory_xact_lock(hashtext('life-ustc'), hashtext('static-loader'))"
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var acquired bool
+		if err := tx.Raw(legacy).Scan(&acquired).Error; err != nil || !acquired {
+			t.Fatalf("legacy lock: %v, %v", acquired, err)
+		}
+		err := Transaction(t.Context(), db, func(*gorm.DB) error { return nil })
+		if !errors.Is(err, ErrBusy) {
+			t.Fatalf("legacy import did not exclude this worker: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	generation := Generation{time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), strings.Repeat("a", 64), TransformRevision}
 	young := generation.GeneratedAt.Add(-time.Hour)
 	err = Transaction(t.Context(), db, func(tx *gorm.DB) error {
@@ -54,6 +69,11 @@ func TestPostgresStateTransactions(t *testing.T) {
 		if err := Record(tx, "", next, nil); err != nil {
 			return err
 		}
+		relabelled := next
+		relabelled.GeneratedAt = next.GeneratedAt.Add(time.Millisecond)
+		if unchanged, err := Check(tx, relabelled); unchanged || !errors.Is(err, ErrIdentity) {
+			t.Fatalf("accepted relabelled snapshot: %v, %v", unchanged, err)
+		}
 		return rollback
 	})
 	if !errors.Is(err, rollback) {
@@ -67,7 +87,22 @@ func TestPostgresStateTransactions(t *testing.T) {
 		if !unchanged {
 			t.Fatal("rollback advanced generation")
 		}
-		// The lock must be visible to another connection using the legacy SQL key.
+		older, conflict, replay := generation, generation, generation
+		older.GeneratedAt = older.GeneratedAt.Add(-time.Millisecond)
+		conflict.SHA256 = strings.Repeat("c", 64)
+		replay.Revision++
+		for _, check := range []struct {
+			incoming Generation
+			want     error
+		}{{older, ErrStale}, {conflict, ErrConflict}, {replay, nil}} {
+			if unchanged, err := Check(tx, check.incoming); unchanged || !errors.Is(err, check.want) {
+				t.Fatalf("generation decision: %v, %v; expected false, %v", unchanged, err, check.want)
+			}
+		}
+		var acquired bool
+		if err = db.Raw(legacy).Scan(&acquired).Error; err != nil || acquired {
+			t.Fatalf("current worker did not exclude legacy import: %v, %v", acquired, err)
+		}
 		err = Transaction(t.Context(), db, func(*gorm.DB) error { return errors.New("lock unexpectedly acquired") })
 		if !errors.Is(err, ErrBusy) {
 			t.Fatalf("competing transaction: %v", err)

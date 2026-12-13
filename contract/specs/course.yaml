@@ -8,8 +8,8 @@
     then:
     - Both identities survive as separate course records.
     test:
-      file: tests/unit/static-loader/static-direct-identity.test.ts
-      name: course.static-course-identity
+      file: ../internal/importer/course_test.go
+      name: TestLatestCourseIdentityAndTieBreak
 - id: course.official-profile-import
   category: consistency
   rule: The public directory can supply a course before it appears in a timetable. Store its
@@ -24,7 +24,7 @@
     - A mismatched course or semester rejects that profile.
     - Older snapshots without profiles retain previously imported official details.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: course.official-profile-import
 - id: course.static-section-course-link
   category: consistency
@@ -38,7 +38,7 @@
     - Insert and conflict update resolve the exact upstream course jwId.
     - A missing parent mapping rejects the import without changing the prior Section or revision.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: course.static-section-course-link
 - id: course.static-classification-unsupported
   category: behavior
@@ -52,7 +52,7 @@
     - Classification remains null on insert and is cleared on refresh instead of being inferred from category
       metadata.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: course.static-classification-unsupported
 - id: course.static-course-code-conflict
   category: consistency
@@ -63,8 +63,8 @@
     then:
     - The conflict rejects the source selection instead of choosing an arbitrary code.
     test:
-      file: tests/unit/static-loader/static-direct-identity.test.ts
-      name: course.static-course-code-conflict
+      file: ../internal/importer/course_test.go
+      name: TestLatestCourseIdentityAndTieBreak
 - id: course.static-course-metadata-precedence
   category: consistency
   rule: When the same Course occurs across semesters, non-identity metadata is selected deterministically
@@ -75,5 +75,5 @@
     then:
     - The latest semester metadata wins independently of source order.
     test:
-      file: tests/unit/static-loader/static-direct-identity.test.ts
-      name: course.static-course-metadata-precedence
+      file: ../internal/importer/course_test.go
+      name: TestLatestCourseIdentityAndTieBreak

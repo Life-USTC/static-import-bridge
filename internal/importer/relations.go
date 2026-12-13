@@ -3,6 +3,8 @@ package importer
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
@@ -62,7 +64,7 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 	if err != nil {
 		return nil, nil, err
 	}
-	weeks, err := groupedRows(ctx, source, assignmentTable+"_weekIndices")
+	weeks, err := groupedWeeks(ctx, source, assignmentTable+"_weekIndices")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,11 +93,9 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 			if !ok {
 				store = -1
 			}
-			indices := []int64{}
-			for _, week := range weeks[store] {
-				if value, ok := integer(week["value"]); ok {
-					indices = append(indices, value)
-				}
+			indices := weeks[store]
+			if indices == nil {
+				indices = []int64{}
 			}
 			result = append(result, TeacherAssignmentBuild{TeacherAssignment: TeacherAssignment{Role: optionalText(row["role"]), Period: floatPointer(row["period"]), WeekIndices: indices, WeekIndicesMsg: optionalText(row["weekIndicesMsg"])}, SectionJwID: section, TeacherJwID: teacher, LessonTypeJwID: intPointer(firstRow(types[store])["id"]), TitleJwID: intPointer(firstRow(titles[store])["id"]), Code: optionalText(row["code"]), NameCN: &name, DepartmentCode: optionalText(row["departmentCode"])})
 		}
@@ -115,9 +115,12 @@ func mapValues(ids map[int64]int64) []int64 {
 	}
 	return result
 }
+
+// WriteTeacherAssignments reconciles only the supplied sections. Multiple
+// observations of the same teacher and section use the first one.
 func WriteTeacherAssignments(tx *gorm.DB, builds []TeacherAssignmentBuild, sections, teachers, types, titles map[int64]int64) error {
-	rows := []TeacherAssignment{}
-	seen := map[[2]int64]bool{}
+	rows := make([]TeacherAssignment, 0, len(builds))
+	wanted := make(map[[2]int64]int, len(builds))
 	for _, build := range builds {
 		row := build.TeacherAssignment
 		row.ID = 0
@@ -140,20 +143,56 @@ func WriteTeacherAssignments(tx *gorm.DB, builds []TeacherAssignmentBuild, secti
 			return err
 		}
 		key := [2]int64{row.SectionID, row.TeacherID}
-		if seen[key] {
+		if _, exists := wanted[key]; exists {
 			continue
 		}
-		seen[key] = true
+		wanted[key] = len(rows)
 		rows = append(rows, row)
 	}
-	scope := mapValues(sections)
-	for start := 0; start < len(scope); start += 1000 {
-		if err := tx.Where(`"sectionId" IN ?`, scope[start:min(start+1000, len(scope))]).Delete(&TeacherAssignment{}).Error; err != nil {
+	// Each section map describes the complete assignment scope. Keep stable IDs
+	// and skip unchanged rows, including the distinction between NULL and [].
+	for scope := range slices.Chunk(mapValues(sections), 1000) {
+		var current []TeacherAssignment
+		if err := tx.Where(`"sectionId" IN ?`, scope).Find(&current).Error; err != nil {
 			return err
 		}
+		var stale []int64
+		var changed []TeacherAssignment
+		for _, old := range current {
+			index, ok := wanted[[2]int64{old.SectionID, old.TeacherID}]
+			if !ok {
+				stale = append(stale, old.ID)
+				continue
+			}
+			row := &rows[index]
+			row.ID = old.ID
+			if !reflect.DeepEqual(*row, old) {
+				changed = append(changed, *row)
+			}
+		}
+		for batch := range slices.Chunk(stale, 1000) {
+			if err := tx.Where("id IN ?", batch).Delete(&TeacherAssignment{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(changed) != 0 {
+			update := clause.OnConflict{
+				Columns: []clause.Column{{Name: "id"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"role", "period", "weekIndices", "weekIndicesMsg",
+					"teacherLessonTypeId", "teacherTitleId",
+				}),
+			}
+			if err := tx.Clauses(update).CreateInBatches(&changed, 500).Error; err != nil {
+				return err
+			}
+		}
 	}
-	if len(rows) > 0 {
-		return tx.CreateInBatches(&rows, 500).Error
+	// Preserve first source order for generated IDs. Existing rows already
+	// carry their database ID, so only new records require sequence values.
+	inserts := slices.DeleteFunc(rows, func(row TeacherAssignment) bool { return row.ID != 0 })
+	if len(inserts) > 0 {
+		return tx.CreateInBatches(&inserts, 500).Error
 	}
 	return nil
 }

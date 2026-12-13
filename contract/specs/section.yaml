@@ -23,7 +23,7 @@
     - The import rejects the incomplete source.
     - No semester, course, Section or import revision is written.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: section.source-import-atomicity
 - id: section.retirement-preserves-data
   category: consistency
@@ -50,8 +50,8 @@
     - The exact allowance is accepted and one millisecond beyond is rejected.
     - A far-future snapshot is rejected before table reads or database transaction writes.
     test:
-      file: tests/unit/static-loader/static-loader-future-snapshot.test.ts
-      name: section.source-future-clock-bound
+      file: ../internal/importer/completeness_test.go
+      name: TestSnapshotTimestampAndMappedIdentity
 - id: section.source-monotonic-revision
   category: consistency
   rule: Static sync rejects a snapshot older than the last completed import or a different snapshot claiming
@@ -64,8 +64,8 @@
     - Older and same-time conflicting snapshots are rejected.
     - The first snapshot can record its exact timestamp/hash and same snapshot respects transform revision.
     test:
-      file: tests/integration/static-import-state.test.ts
-      name: section.source-monotonic-revision
+      file: ../internal/importer/state_integration_test.go
+      name: TestPostgresStateTransactions
 - id: section.source-section-presence
   category: consistency
   rule: After successful snapshot validation, missing Sections become inactive and reappearing Sections
@@ -78,7 +78,7 @@
     - Missing Sections become retired and present Sections become active.
     - A reappearing Section reuses its database identity and becomes active.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: section.source-section-presence
 - id: section.source-import-atomicity
   category: consistency
@@ -94,7 +94,7 @@
       unchanged.
     - Success commits the changed data with the exact new generated_at, SHA-256 and transform revision.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: section.source-import-atomicity
 - id: section.retirement-audit
   category: consistency
@@ -107,7 +107,7 @@
       hash and time.
     - An unchanged presence set adds no duplicate lifecycle audit rows.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: section.retirement-audit
 - id: section.retirement-report
   category: consistency
@@ -119,7 +119,7 @@
     - The report gives exact missing, deactivated, reactivated and before/after counts.
     - A subsequent unchanged presence set reports zero transitions and preserves totals.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-import-contract.test.ts
       name: section.retirement-report
 - id: section.empty-semester-retirement
   category: consistency
@@ -135,5 +135,5 @@
     - The explicitly covered empty semester retires its missing Section.
     - A failed source fetch rejects the import instead of treating it as empty.
     test:
-      file: tests/bun/static-import.test.ts
+      file: tests/integration/static-coverage.test.ts
       name: section.empty-semester-retirement

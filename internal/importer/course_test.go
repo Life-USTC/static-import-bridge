@@ -14,9 +14,16 @@ func TestLatestCourseIdentityAndTieBreak(t *testing.T) {
 	newest := base
 	newest.NameCN = "新名"
 	newest.NameEN = nil
-	selected, err := SelectLatestCourses([]CourseOccurrence{{202401, base}, {202501, newest}})
-	if err != nil || len(selected) != 1 || selected[0].NameCN != "新名" || selected[0].NameEN != nil {
-		t.Fatalf("%+v %v", selected, err)
+	other := CourseBuild{JwID: 2, Code: "C2", NameCN: base.NameCN}
+	selected, err := SelectLatestCourses([]CourseOccurrence{{202401, base}, {202401, other}})
+	if err != nil || len(selected) != 2 || selected[0].JwID == selected[1].JwID {
+		t.Fatalf("distinct identities with the same display name: %+v, %v", selected, err)
+	}
+	for _, items := range [][]CourseOccurrence{{{202401, base}, {202501, newest}}, {{202501, newest}, {202401, base}}} {
+		selected, err = SelectLatestCourses(items)
+		if err != nil || len(selected) != 1 || selected[0].NameCN != "新名" || selected[0].NameEN != nil {
+			t.Fatalf("%+v %v", selected, err)
+		}
 	}
 	// JavaScript compares UTF-16; supplementary characters precede U+E000.
 	low, high := base, base

@@ -1,13 +1,12 @@
 import { describe } from "vitest";
-import { reconcileSectionPresence } from "@/static-loader/section-lifecycle";
+import { importPublication } from "../shared/bridge-publication";
 import { staticImporterTest as it } from "../shared/static-importer-fixture";
 
 describe("static Section source lifecycle persistence", () => {
   it("section.retirement-preserves-data", {
     tags: ["@StaticImport/Service"],
   }, async ({
-    isolatedDatabase: { owner: db },
-    importer,
+    isolatedDatabase: { name, owner: db },
     protocolRuntime,
     expect,
   }) => {
@@ -17,7 +16,6 @@ describe("static Section source lifecycle persistence", () => {
       const firstObservedAt = new Date("2026-07-18T03:00:00.000Z");
       const secondObservedAt = new Date("2026-07-19T03:00:00.000Z");
       const {
-        semester,
         reappearingSection,
         missingSection,
         schedule,
@@ -30,22 +28,22 @@ describe("static Section source lifecycle persistence", () => {
       } = await db.$transaction(async (tx) => {
         const semester = await tx.semester.create({
           data: {
-            jwId: numericMarker,
-            code: marker,
+            jwId: 401,
+            code: "202501",
             nameCn: marker,
           },
         });
         const course = await tx.course.create({
           data: {
-            jwId: numericMarker,
-            code: marker,
+            jwId: 201,
+            code: "FIXTURE",
             nameCn: marker,
           },
         });
         const reappearingSection = await tx.section.create({
           data: {
-            jwId: numericMarker,
-            code: `${marker}-reappearing`,
+            jwId: 101,
+            code: "FIXTURE.01",
             courseId: course.id,
             semesterId: semester.id,
             retiredAt: new Date("2026-07-17T03:00:00.000Z"),
@@ -123,7 +121,6 @@ describe("static Section source lifecycle persistence", () => {
           },
         });
         return {
-          semester,
           reappearingSection,
           missingSection,
           schedule,
@@ -136,25 +133,11 @@ describe("static Section source lifecycle persistence", () => {
         };
       });
 
-      await expect(
-        importer.$transaction((tx) =>
-          reconcileSectionPresence(tx, {
-            observedAt: firstObservedAt,
-            scopedSemesterIds: [semester.id],
-            seenSectionJwIds: [
-              ...Array.from(
-                { length: 70_000 },
-                (_, index) => 1_000_000 + index,
-              ),
-              reappearingSection.jwId,
-            ],
-            snapshotSha256: "first-snapshot",
-          }),
-        ),
-      ).resolves.toEqual({
+      const first = await importPublication(name, firstObservedAt);
+      expect(first.reconciliation.sectionPresence).toEqual({
         status: "applied",
         scopeSemesterCount: 1,
-        seenSectionCount: 70_001,
+        seenSectionCount: 1,
         missingSectionCount: 1,
         deactivatedCount: 1,
         reactivatedCount: 1,
@@ -234,29 +217,31 @@ describe("static Section source lifecycle persistence", () => {
         {
           action: "section_retire",
           metadata: expect.objectContaining({
-            snapshotSha256: "first-snapshot",
+            snapshotSha256: first.snapshot.sha256,
           }),
           targetId: String(missingSection.id),
         },
         {
           action: "section_reactivate",
           metadata: expect.objectContaining({
-            snapshotSha256: "first-snapshot",
+            snapshotSha256: first.snapshot.sha256,
           }),
           targetId: String(reappearingSection.id),
         },
       ]);
 
-      await expect(
-        importer.$transaction((tx) =>
-          reconcileSectionPresence(tx, {
-            observedAt: secondObservedAt,
-            scopedSemesterIds: [semester.id],
-            seenSectionJwIds: [reappearingSection.jwId, missingSection.jwId],
-            snapshotSha256: "second-snapshot",
-          }),
-        ),
-      ).resolves.toMatchObject({
+      const second = await importPublication(
+        name,
+        secondObservedAt,
+        (source) => {
+          source.exec(`
+          INSERT INTO catalog_teach_lesson_list_for_teach VALUES (2,12,401,'FIXTURE.02',2,32);
+          INSERT INTO catalog_teach_lesson_list_for_teach_course VALUES (12,201,'FIXTURE','Fixture course');
+          INSERT INTO jw_ws_schedule_table_datum_result_lessonList VALUES (2,22,401,27,32,20,30);
+        `);
+        },
+      );
+      expect(second.reconciliation.sectionPresence).toMatchObject({
         missingSectionCount: 0,
         deactivatedCount: 0,
         reactivatedCount: 1,

@@ -1,8 +1,10 @@
 package importer
 
 import (
-	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
+	"slices"
 	"testing"
+
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
 
 func TestExamMetadataMapping(t *testing.T) {
@@ -17,5 +19,32 @@ func TestExamMetadataMapping(t *testing.T) {
 	}
 	if _, err = MapExam(row, lesson, nil, nil, []snapshot.Row{{"cn": "No ID"}}); err == nil {
 		t.Fatal("monitor without identity accepted")
+	}
+}
+
+func TestExamRoomIdentity(t *testing.T) {
+	rooms := []snapshot.Row{
+		{"room": " 3A102 ", "count": "8"},
+		{"room": "3A102", "count": int64(8)},
+		{"room": "3A102", "count": int64(5)},
+		{"room": "3A104", "count": int64(8)},
+		{"room": "3A104"},
+		{"room": "3A104", "count": nil},
+		{"room": "3A104", "count": int64(0)},
+	}
+	got, err := MapExam(snapshot.Row{"id": int64(13909)}, snapshot.Row{"id": int64(101)}, nil, rooms, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A missing count and an explicit zero have different source identities.
+	want := []ExamRoom{
+		{Room: "3A102", Count: 8},
+		{Room: "3A102", Count: 5},
+		{Room: "3A104", Count: 8},
+		{Room: "3A104", Count: 0},
+		{Room: "3A104", Count: 0},
+	}
+	if got == nil || !slices.Equal(got.Rooms, want) {
+		t.Fatalf("unexpected room order or identity: %+v", got)
 	}
 }

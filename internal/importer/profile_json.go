@@ -96,10 +96,16 @@ func readProfileValue(d *json.Decoder) (any, error) {
 	return token, nil
 }
 func profileArrayIndex(key string) (uint64, bool) {
+	if len(key) == 0 || key[0] < '0' || key[0] > '9' {
+		return 0, false
+	}
 	n, err := strconv.ParseUint(key, 10, 32)
 	return n, err == nil && n < 4294967295 && strconv.FormatUint(n, 10) == key
 }
-func (o profileObject) MarshalJSON() ([]byte, error) {
+func (o profileObject) jsonOrder() profileObject {
+	if !slices.ContainsFunc(o, func(field pair) bool { _, numeric := profileArrayIndex(field.key); return numeric }) {
+		return o
+	}
 	fields := append(profileObject(nil), o...)
 	slices.SortStableFunc(fields, func(a, b pair) int {
 		ai, aIndex := profileArrayIndex(a.key)
@@ -121,43 +127,79 @@ func (o profileObject) MarshalJSON() ([]byte, error) {
 		}
 		return 0
 	})
-	var out bytes.Buffer
-	out.WriteByte('{')
-	for i, field := range fields {
-		if i > 0 {
-			out.WriteByte(',')
+	return fields
+}
+
+// Keep a single destination for the whole document. Re-encoding every
+// nested object through MarshalJSON repeatedly copies and validates its text.
+type profileEncoder struct {
+	out     *bytes.Buffer
+	encoder *json.Encoder
+}
+
+func (e profileEncoder) write(value any) error {
+	switch v := value.(type) {
+	case profileObject:
+		e.out.WriteByte('{')
+		for i, field := range v.jsonOrder() {
+			if i > 0 {
+				e.out.WriteByte(',')
+			}
+			if err := e.write(field.key); err != nil {
+				return err
+			}
+			e.out.WriteByte(':')
+			if err := e.write(field.value); err != nil {
+				return err
+			}
 		}
-		key, _ := encodeProfileJSON(field.key)
-		out.WriteString(key)
-		out.WriteByte(':')
-		value, err := encodeProfileJSON(field.value)
-		if err != nil {
-			return nil, err
+		e.out.WriteByte('}')
+		return nil
+	case []any:
+		e.out.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				e.out.WriteByte(',')
+			}
+			if err := e.write(item); err != nil {
+				return err
+			}
 		}
-		out.WriteString(value)
+		e.out.WriteByte(']')
+		return nil
+	case float64:
+		if v == 0 {
+			value = float64(0)
+		}
 	}
-	out.WriteByte('}')
-	return out.Bytes(), nil
+	if err := e.encoder.Encode(value); err != nil {
+		return err
+	}
+	e.out.Truncate(e.out.Len() - 1) // Encode appends one newline.
+	return nil
+}
+func (o profileObject) MarshalJSON() ([]byte, error) {
+	encoded, err := encodeProfileJSON(o)
+	return []byte(encoded), err
 }
 func encodeProfileJSON(value any) (string, error) {
-	// JSON.stringify serializes negative zero as zero.
-	if n, ok := value.(float64); ok && n == 0 {
-		value = float64(0)
-	}
 	var out bytes.Buffer
 	e := json.NewEncoder(&out)
 	e.SetEscapeHTML(false)
-	if err := e.Encode(value); err != nil {
+	if err := (profileEncoder{&out, e}).write(value); err != nil {
 		return "", err
 	}
-	encoded := strings.TrimSuffix(out.String(), "\n")
-	return literalJSONSeparators(encoded), nil
+	return literalJSONSeparators(out.String()), nil
 }
 
 // Only unescape actual separators, preserving text containing a literal
 // backslash followed by "u2028" or "u2029" inside source documents.
 func literalJSONSeparators(encoded string) string {
+	if !strings.Contains(encoded, `\u202`) {
+		return encoded
+	}
 	var result strings.Builder
+	result.Grow(len(encoded))
 	for i := 0; i < len(encoded); {
 		if encoded[i] != '\\' {
 			result.WriteByte(encoded[i])

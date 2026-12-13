@@ -17,6 +17,9 @@ import (
 )
 
 type Teacher struct {
+	// Property order follows the first semester in which each field is observed.
+	// Later updates change the value but keep its original digest position.
+	digestOrder    []int
 	ID             int64   `gorm:"column:id;primaryKey"`
 	JwID           int64   `gorm:"column:jwId"`
 	PersonID       *int64  `gorm:"column:personId"`
@@ -98,8 +101,11 @@ func canonical(values []reflect.Value) reflect.Value {
 	if len(order) == 0 {
 		return reflect.Value{}
 	}
-	comparer := collate.New(language.English)
 	best := counts[order[0]]
+	if len(order) == 1 {
+		return best.value
+	}
+	comparer := collate.New(language.English)
 	for _, key := range order[1:] {
 		item := counts[key]
 		if item.count > best.count || (item.count == best.count && comparer.CompareString(item.label, best.label) < 0) {
@@ -148,7 +154,7 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 		merged := Teacher{JwID: id}
 		target := reflect.ValueOf(&merged).Elem()
 		for _, semester := range semesters {
-			for _, field := range teacherFields {
+			for index, field := range teacherFields {
 				values := []reflect.Value{}
 				for _, item := range occurrences {
 					if item.Semester == semester {
@@ -160,6 +166,9 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 					continue
 				}
 				dest := target.FieldByName(field)
+				if dest.IsZero() {
+					merged.digestOrder = append(merged.digestOrder, index)
+				}
 				if dest.Kind() == reflect.Pointer {
 					p := reflect.New(dest.Type().Elem())
 					p.Elem().Set(value)
@@ -181,6 +190,9 @@ func PlanTeachers(schedule []TeacherOccurrence, catalog []CatalogTeacherOccurren
 			if value.IsValid() {
 				p := reflect.New(value.Type())
 				p.Elem().Set(value)
+				if target.FieldByName(field).IsZero() {
+					merged.digestOrder = append(merged.digestOrder, slices.Index(teacherFields, field))
+				}
 				target.FieldByName(field).Set(p)
 			}
 		}
@@ -217,7 +229,7 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 	}
 	occurrences := []TeacherOccurrence{}
 	seen := map[string]bool{}
-	err = source.Each(ctx, "jw_ws_schedule_table_datum_result_scheduleList", func(row snapshot.Row) error {
+	err = source.EachScheduleTeacher(ctx, func(row snapshot.Row) error {
 		section, ok := integer(row["lessonId"])
 		if !ok {
 			return nil

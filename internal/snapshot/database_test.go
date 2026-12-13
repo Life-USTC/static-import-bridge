@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func TestReadOnlyStreamingFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = raw.Exec(string(fixture)); err != nil {
+	if _, err = raw.Exec(string(fixture) + `CREATE TABLE sample(z TEXT, a INTEGER, derived INTEGER GENERATED ALWAYS AS (a + 1));`); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()
@@ -28,6 +29,15 @@ func TestReadOnlyStreamingFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	fields, err := db.Fields(t.Context(), "sample")
+	if err != nil || !slices.Equal(fields, []string{"z", "a", "derived"}) {
+		t.Fatalf("field order: %v (%v)", fields, err)
+	}
+	for _, invalid := range []string{"sample)", "absent"} {
+		if _, err := db.Fields(t.Context(), invalid); err == nil {
+			t.Fatalf("accepted invalid projection %q", invalid)
+		}
+	}
 	metadata, err := db.Metadata(t.Context())
 	if err != nil || metadata["schema_version"] != "6" {
 		t.Fatalf("%v %v", metadata, err)

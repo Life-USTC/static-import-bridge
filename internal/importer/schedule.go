@@ -172,6 +172,14 @@ func MergeSchedule(old *ScheduleBuild, incoming ScheduleBuild) error {
 	return nil
 }
 func LoadSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool) ([]ScheduleBuild, []SectionTeacherPair, error) {
+	return readSchedules(ctx, source, imported, nil, nil)
+}
+
+// readSchedules may release each semester as soon as its last input row has
+// been merged. The callback sees complete slots and must not retain slices.
+// The full import performs one bounded digest scan and a second scan only
+// when some semesters actually need database writes.
+func readSchedules(ctx context.Context, source *snapshot.Database, imported map[int64]bool, terms []int64, visit func(int64, []ScheduleBuild) error) ([]ScheduleBuild, []SectionTeacherPair, error) {
 	const lessonTable = "jw_ws_schedule_table_datum_result_lessonList"
 	assignments, err := groupedRows(ctx, source, lessonTable+"_teacherAssignmentList")
 	if err != nil {
@@ -188,16 +196,23 @@ func LoadSchedules(ctx context.Context, source *snapshot.Database, imported map[
 			pairs = append(pairs, pair)
 		}
 	}
+	var totalLessons, importedLessons int64
+	var assignmentPairs []SectionTeacherPair
 	err = source.Each(ctx, lessonTable, func(lesson snapshot.Row) error {
+		totalLessons++
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent || !imported[section] {
 			return nil
 		}
+		importedLessons++
 		for _, row := range assignments[parent] {
 			teacher, hasTeacher := integer(row["teacherId"])
 			if text(row["name"]) != "" && !hasTeacher {
 				return fmt.Errorf("named assignment has no teacher identity")
+			}
+			if hasTeacher {
+				assignmentPairs = append(assignmentPairs, SectionTeacherPair{section, teacher})
 			}
 			person, hasPerson := integer(row["personId"])
 			if !hasTeacher || !hasPerson {
@@ -214,93 +229,77 @@ func LoadSchedules(ctx context.Context, source *snapshot.Database, imported map[
 	if err != nil {
 		return nil, nil, err
 	}
-	const table = "jw_ws_schedule_table_datum_result_scheduleList"
-	semesters, err := source.Semesters(ctx, table)
+	// Estimate initial capacity from the imported share of lessons. Multiple
+	// teachers can share one slot, and lesson sizes vary.
+	count, err := source.RowCount(ctx, snapshot.ScheduleTable)
 	if err != nil {
 		return nil, nil, err
 	}
-	roomSemesters, err := source.Semesters(ctx, table+"_room")
-	if err != nil {
-		return nil, nil, err
+	capacity := count / max(totalLessons, 1) * importedLessons
+	if visit != nil {
+		capacity = min(capacity, 32768)
 	}
-	semesters = append(semesters, roomSemesters...)
-	slices.Sort(semesters)
-	semesters = slices.Compact(semesters)
-	byKey := map[string]*ScheduleBuild{}
-	order := []string{}
-	for _, semester := range semesters {
-		rooms := map[int64]snapshot.Row{}
-		if err = source.EachSemester(ctx, table+"_room", semester, func(row snapshot.Row) error {
-			if parent, ok := integer(row["parent_store_id"]); ok {
-				if _, exists := rooms[parent]; !exists {
-					rooms[parent] = row
+	var term int64
+	byKey := make(map[string]int, capacity)
+	result := make([]ScheduleBuild, 0, capacity)
+	err = source.EachScheduleIn(ctx, terms, func(row snapshot.Row) error {
+		section, ok := integer(row["lessonId"])
+		if !ok || !imported[section] {
+			return nil
+		}
+		if visit != nil {
+			next, _ := integer(row["semester_id"])
+			if len(result) > 0 && next != term {
+				if err := visit(term, result); err != nil {
+					return err
 				}
+				clear(byKey)
+				clear(result)
+				result = result[:0]
 			}
-			return nil
-		}); err != nil {
-			return nil, nil, err
+			term = next
 		}
-		err = source.EachSemester(ctx, table, semester, func(row snapshot.Row) error {
-			section, ok := integer(row["lessonId"])
-			if !ok || !imported[section] {
-				return nil
-			}
-			if intPointer(row["scheduleGroupId"]) == nil {
-				return fmt.Errorf("schedule has no group identity")
-			}
-			store, ok := integer(row["store_id"])
-			if !ok {
-				store = -1
-			}
-			room := intPointer(rooms[store]["id"])
-			if room == nil {
-				room = intPointer(row["roomId"])
-			}
-			teacher := intPointer(row["teacherId"])
-			person := intPointer(row["personId"])
-			if teacher == nil && person != nil {
-				if id, exists := people[personKey{section, *person}]; exists {
-					teacher = &id
-				}
-			}
-			if person != nil && teacher == nil {
-				return fmt.Errorf("schedule person did not resolve to teacher")
-			}
-			if teacher != nil {
-				addPair(section, *teacher)
-			}
-			item := MapSchedule(row, teacher, room)
-			key := item.key()
-			if old := byKey[key]; old != nil {
-				return MergeSchedule(old, item)
-			}
-			byKey[key] = &item
-			order = append(order, key)
-			return nil
-		})
-		if err != nil {
-			return nil, nil, err
+		if intPointer(row["scheduleGroupId"]) == nil {
+			return fmt.Errorf("schedule has no group identity")
 		}
-	}
-	err = source.Each(ctx, lessonTable, func(lesson snapshot.Row) error {
-		section, ok := integer(lesson["id"])
-		parent, hasParent := integer(lesson["store_id"])
-		if !ok || !hasParent || !imported[section] {
-			return nil
+		room := intPointer(row["nestedRoomId"])
+		if room == nil {
+			room = intPointer(row["roomId"])
 		}
-		for _, row := range assignments[parent] {
-			if teacher, ok := integer(row["teacherId"]); ok {
-				addPair(section, teacher)
+		teacher := intPointer(row["teacherId"])
+		person := intPointer(row["personId"])
+		if teacher == nil && person != nil {
+			if id, exists := people[personKey{section, *person}]; exists {
+				teacher = &id
 			}
 		}
+		if person != nil && teacher == nil {
+			return fmt.Errorf("schedule person did not resolve to teacher")
+		}
+		if teacher != nil {
+			addPair(section, *teacher)
+		}
+		item := MapSchedule(row, teacher, room)
+		key := item.key()
+		if i, exists := byKey[key]; exists {
+			return MergeSchedule(&result[i], item)
+		}
+		byKey[key] = len(result)
+		result = append(result, item)
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	result := make([]ScheduleBuild, 0, len(order))
-	for _, key := range order {
-		result = append(result, *byKey[key])
+	if visit != nil && len(result) > 0 {
+		if err := visit(term, result); err != nil {
+			return nil, nil, err
+		}
+		result = nil
+	}
+	// Preserve the plan order with schedule participants before assignment-only teachers.
+	for _, pair := range assignmentPairs {
+		addPair(pair.SectionJwID, pair.TeacherJwID)
 	}
 	return result, pairs, nil
 }
@@ -315,140 +314,183 @@ func (s Schedule) key() string {
 	return scheduleKey(s.SectionID, s.ScheduleGroupID, day, s.Weekday, s.StartTime, s.EndTime, s.CustomPlace, s.WeekIndex, s.RoomID)
 }
 
-// Reconcile complete section scopes and retain IDs for unchanged logical slots.
+// WriteSchedules reconciles complete section scopes and retains IDs for
+// unchanged logical slots. Keep only indexes into the merged plan here.
 func WriteSchedules(tx *gorm.DB, builds []ScheduleBuild, sections, groups, rooms, teachers map[int64]int64, scope []int64) error {
-	bySection := map[int64][]ScheduleBuild{}
-	for _, build := range builds {
-		id, ok := sections[build.SectionJwID]
+	return scheduleWriter{tx: tx, sections: sections, groups: groups, rooms: rooms, teachers: teachers}.write(builds, scope)
+}
+
+type scheduleWriter struct {
+	tx                                *gorm.DB
+	sections, groups, rooms, teachers map[int64]int64
+	emptyAtStart                      bool
+}
+
+func (w scheduleWriter) write(builds []ScheduleBuild, scope []int64) error {
+	bySection := make(map[int64][]int, len(scope))
+	for i := range builds {
+		id, ok := w.sections[builds[i].SectionJwID]
 		if !ok {
 			return fmt.Errorf("unresolved schedule section")
 		}
-		bySection[id] = append(bySection[id], build)
+		bySection[id] = append(bySection[id], i)
 	}
-	for start := 0; start < len(scope); start += 500 {
-		ids := scope[start:min(start+500, len(scope))]
-		var existing []Schedule
+	for ids := range slices.Chunk(scope, 500) {
+		if err := w.writeScope(builds, bySection, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type scheduleLinks struct {
+	scheduleID int64
+	teachers   []TeacherParticipation
+}
+
+func (w scheduleWriter) writeScope(builds []ScheduleBuild, bySection map[int64][]int, ids []int64) error {
+	tx := w.tx
+	var existing []Schedule
+	if !w.emptyAtStart {
 		if err := tx.Where(`"sectionId" IN ?`, ids).Find(&existing).Error; err != nil {
 			return err
 		}
-		oldByKey := map[string]Schedule{}
-		stale := []int64{}
-		for _, row := range existing {
-			key := row.key()
-			if _, exists := oldByKey[key]; exists {
-				stale = append(stale, row.ID)
-			} else {
-				oldByKey[key] = row
-			}
+	}
+	oldByKey := make(map[string]*Schedule, len(existing))
+	var stale []int64
+	for i := range existing {
+		row := &existing[i]
+		key := row.key()
+		if _, found := oldByKey[key]; found {
+			stale = append(stale, row.ID)
+		} else {
+			oldByKey[key] = row
 		}
-		desired := map[string]bool{}
-		rows := []Schedule{}
-		participants := map[string][]TeacherParticipation{}
-		for _, id := range ids {
-			for _, build := range bySection[id] {
-				row := build.Schedule
-				row.ID = 0
-				row.SectionID = id
-				group, ok := groups[build.GroupJwID]
-				if !ok {
-					return fmt.Errorf("unresolved schedule group")
-				}
-				row.ScheduleGroupID = group
-				var err error
-				row.RoomID, err = referenceID(rooms, build.RoomJwID, "room")
-				if err != nil {
-					return err
-				}
-				key := scheduleKey(id, group, build.DateText, row.Weekday, row.StartTime, row.EndTime, row.CustomPlace, row.WeekIndex, row.RoomID)
-				desired[key] = true
-				participants[key] = build.Teachers
-				if old, exists := oldByKey[key]; exists {
-					row.ID = old.ID
-					if reflect.DeepEqual(row, old) {
-						continue
-					}
-				}
-				rows = append(rows, row)
+	}
+	var inserts, updates []Schedule
+	var newLinks []scheduleLinks
+	currentLinks := make([]scheduleLinks, 0, len(existing))
+	for _, sectionID := range ids {
+		for _, i := range bySection[sectionID] {
+			build := &builds[i]
+			row := build.Schedule
+			row.ID = 0
+			row.SectionID = sectionID
+			group, ok := w.groups[build.GroupJwID]
+			if !ok {
+				return fmt.Errorf("unresolved schedule group")
 			}
-		}
-		for key, row := range oldByKey {
-			if !desired[key] {
-				stale = append(stale, row.ID)
-			}
-		}
-		for offset := 0; offset < len(stale); offset += 1000 {
-			if err := tx.Where("id IN ?", stale[offset:min(offset+1000, len(stale))]).Delete(&Schedule{}).Error; err != nil {
+			row.ScheduleGroupID = group
+			var err error
+			row.RoomID, err = referenceID(w.rooms, build.RoomJwID, "room")
+			if err != nil {
 				return err
 			}
-		}
-		// Separate inserts from updates so generated IDs and explicit IDs stay valid.
-		inserts, updates := []Schedule{}, []Schedule{}
-		for _, row := range rows {
-			if row.ID == 0 {
+			key := scheduleKey(sectionID, group, build.DateText, row.Weekday, row.StartTime, row.EndTime, row.CustomPlace, row.WeekIndex, row.RoomID)
+			old := oldByKey[key]
+			if old == nil {
 				inserts = append(inserts, row)
-			} else {
+				newLinks = append(newLinks, scheduleLinks{teachers: build.Teachers})
+				continue
+			}
+			delete(oldByKey, key)
+			row.ID = old.ID
+			currentLinks = append(currentLinks, scheduleLinks{scheduleID: row.ID, teachers: build.Teachers})
+			if !reflect.DeepEqual(row, *old) {
 				updates = append(updates, row)
 			}
 		}
-		if len(updates) > 0 {
-			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns(scheduleColumns)}).CreateInBatches(&updates, 500).Error; err != nil {
-				return err
-			}
-		}
-		if len(inserts) > 0 {
-			if err := tx.CreateInBatches(&inserts, 500).Error; err != nil {
-				return err
-			}
-		}
-		var current []Schedule
-		if err := tx.Where(`"sectionId" IN ?`, ids).Find(&current).Error; err != nil {
+	}
+	for _, row := range oldByKey {
+		stale = append(stale, row.ID)
+	}
+	for batch := range slices.Chunk(stale, 1000) {
+		if err := tx.Where("id IN ?", batch).Delete(&Schedule{}).Error; err != nil {
 			return err
 		}
+	}
+	if len(updates) > 0 {
+		update := clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns(scheduleColumns)}
+		if err := tx.Clauses(update).CreateInBatches(&updates, 500).Error; err != nil {
+			return err
+		}
+	}
+	if len(inserts) > 0 {
+		// GORM populates generated IDs on the inserted slice. Bind the new
+		// links directly instead of fetching and rematching every schedule.
+		if err := tx.CreateInBatches(&inserts, 500).Error; err != nil {
+			return err
+		}
+		for i := range inserts {
+			if inserts[i].ID == 0 {
+				return fmt.Errorf("schedule insert returned no ID")
+			}
+			newLinks[i].scheduleID = inserts[i].ID
+		}
+		if err := writeScheduleLinks(tx, newLinks, w.teachers, false); err != nil {
+			return err
+		}
+	}
+	return writeScheduleLinks(tx, currentLinks, w.teachers, true)
+}
 
-		for offset := 0; offset < len(current); offset += 1000 {
-			scopeIDs := []int64{}
-			records := []ScheduleTeacher{}
-			desiredPairs := map[[2]int64]bool{}
-			for _, row := range current[offset:min(offset+1000, len(current))] {
-				wanted, exists := participants[row.key()]
-				if !exists {
-					continue
-				}
-				scopeIDs = append(scopeIDs, row.ID)
-				for _, participant := range wanted {
-					id, ok := teachers[participant.TeacherJwID]
-					if !ok {
-						return fmt.Errorf("unresolved schedule teacher")
-					}
-					records = append(records, ScheduleTeacher{row.ID, id, participant.Periods, participant.ExerciseClass})
-					desiredPairs[[2]int64{row.ID, id}] = true
-				}
+// A new slot has no old participants. For retained slots, compare both
+// nullable values before sending a write and remove only unobserved links.
+func writeScheduleLinks(tx *gorm.DB, links []scheduleLinks, teachers map[int64]int64, existing bool) error {
+	type pair struct{ scheduleID, teacherID int64 }
+	for batch := range slices.Chunk(links, 1000) {
+		var previous map[pair]ScheduleTeacher
+		if existing {
+			ids := make([]int64, len(batch))
+			for i, slot := range batch {
+				ids[i] = slot.scheduleID
 			}
-			if len(scopeIDs) == 0 {
-				continue
-			}
-			var previous []ScheduleTeacher
-			if err := tx.Where(`"A" IN ?`, scopeIDs).Find(&previous).Error; err != nil {
+			var rows []ScheduleTeacher
+			if err := tx.Where(`"A" IN ?`, ids).Find(&rows).Error; err != nil {
 				return err
 			}
-			stalePairs := []clause.Expression{}
-			for _, pair := range previous {
-				if !desiredPairs[[2]int64{pair.ScheduleID, pair.TeacherID}] {
-					stalePairs = append(stalePairs, clause.And(clause.Eq{Column: "A", Value: pair.ScheduleID}, clause.Eq{Column: "B", Value: pair.TeacherID}))
-				}
+			previous = make(map[pair]ScheduleTeacher, len(rows))
+			for _, row := range rows {
+				previous[pair{row.ScheduleID, row.TeacherID}] = row
 			}
-			for start := 0; start < len(stalePairs); start += 500 {
-				if err := tx.Where(clause.Or(stalePairs[start:min(start+500, len(stalePairs))]...)).Delete(&ScheduleTeacher{}).Error; err != nil {
-					return err
+		}
+		var records []ScheduleTeacher
+		for _, slot := range batch {
+			for _, participant := range slot.teachers {
+				id, ok := teachers[participant.TeacherJwID]
+				if !ok {
+					return fmt.Errorf("unresolved schedule teacher")
 				}
-			}
-			if len(records) > 0 {
-				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "A"}, {Name: "B"}}, DoUpdates: clause.AssignmentColumns([]string{"periods", "exerciseClass"}), Where: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: `ROW("_ScheduleTeachers"."periods", "_ScheduleTeachers"."exerciseClass") IS DISTINCT FROM ROW(EXCLUDED."periods", EXCLUDED."exerciseClass")`}}}}).CreateInBatches(&records, 500).Error; err != nil {
-					return err
+				key := pair{slot.scheduleID, id}
+				row := ScheduleTeacher{slot.scheduleID, id, participant.Periods, participant.ExerciseClass}
+				old, found := previous[key]
+				delete(previous, key)
+				if !found || !reflect.DeepEqual(old, row) {
+					records = append(records, row)
 				}
 			}
 		}
-
+		var stale []ScheduleTeacher
+		for _, row := range previous {
+			stale = append(stale, row)
+		}
+		for rows := range slices.Chunk(stale, 500) {
+			if err := tx.Delete(&rows).Error; err != nil {
+				return err
+			}
+		}
+		if len(records) > 0 {
+			write := tx
+			if existing {
+				write = tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "A"}, {Name: "B"}},
+					DoUpdates: clause.AssignmentColumns([]string{"periods", "exerciseClass"}),
+				})
+			}
+			if err := write.CreateInBatches(&records, 500).Error; err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

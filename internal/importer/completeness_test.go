@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func TestSnapshotCompletenessSafety(t *testing.T) {
 }
 func TestSnapshotTimestampAndMappedIdentity(t *testing.T) {
 	now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	for _, input := range []string{"", "2026-12-03", "2026-12-03T00:16:00Z"} {
+	for _, input := range []string{"", "2026-12-03", "2026-12-03T00:15:00.001Z", "2026-12-03T00:16:00Z"} {
 		if _, err := ParseSnapshotTime(input, now); err == nil {
 			t.Fatal("invalid timestamp accepted")
 		}
@@ -87,6 +88,13 @@ func TestSnapshotTimestampAndMappedIdentity(t *testing.T) {
 	}
 	if parsed, err := ParseSnapshotTime("2026-12-03T00:15:00.000999Z", now); err != nil || !parsed.Equal(now.Add(15*time.Minute)) {
 		t.Fatalf("millisecond cutoff: %v %v", parsed, err)
+	}
+	// A far-future generation must be rejected before even reading the
+	// source tables or attempting a transaction.
+	future := academicFixture(t, `UPDATE metadata SET value='2099-01-01T00:00:00Z' WHERE key='generated_at';
+		DROP TABLE upstream_fetches;`)
+	if _, err := RunImport(t.Context(), nil, ImportConfig{Path: future, SHA256: strings.Repeat("1", 64)}); err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("expected the future-clock gate before any table reads: %v", err)
 	}
 	if err := ValidateMappedSections([]int64{1}, []SectionBuild{{Section: Section{JwID: 1}}}); err != nil {
 		t.Fatal(err)

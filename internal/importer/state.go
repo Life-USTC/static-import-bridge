@@ -13,10 +13,11 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-const TransformRevision = 9
+const TransformRevision = 11
 
 var ErrBusy = errors.New("another static import is running")
 var ErrStale = errors.New("snapshot predates committed generation")
+var ErrIdentity = errors.New("snapshot digest already has a different generation")
 var ErrConflict = errors.New("snapshot timestamp already has a different digest")
 var ErrRevision = errors.New("transform revision predates committed revision")
 var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -41,14 +42,14 @@ type Generation struct {
 }
 
 func (g Generation) validate() error {
-	if g.GeneratedAt.IsZero() || !digest.MatchString(g.SHA256) || g.Revision < 1 {
+	if g.GeneratedAt.IsZero() || !digest.MatchString(g.SHA256) || g.Revision < 1 || int64(g.Revision) > maxSafeInteger {
 		return errors.New("invalid snapshot generation")
 	}
 	return nil
 }
 
-// Allows retains the existing transform/digest replay semantics, including a
-// newer timestamp with the same digest being unchanged at the same revision.
+// A snapshot's timestamp and digest identify each other. A newer transform
+// may rebuild that exact snapshot but cannot relabel the original bytes.
 func Allows(current *State, incoming Generation) (bool, error) {
 	if err := incoming.validate(); err != nil {
 		return false, err
@@ -64,6 +65,9 @@ func Allows(current *State, incoming Generation) (bool, error) {
 	currentTime := current.GeneratedAt.Truncate(time.Millisecond)
 	if incomingTime.Before(currentTime) {
 		return false, ErrStale
+	}
+	if incoming.SHA256 == current.SHA256 && !incomingTime.Equal(currentTime) {
+		return false, ErrIdentity
 	}
 	if incomingTime.Equal(currentTime) && incoming.SHA256 != current.SHA256 {
 		return false, ErrConflict
@@ -100,7 +104,10 @@ func Transaction(ctx context.Context, db *gorm.DB, work func(*gorm.DB) error) er
 		if !acquired {
 			return ErrBusy
 		}
-		return work(tx)
+		// CreateInBatches otherwise starts a nested transaction per batch set.
+		// Every write already participates in this advisory-locked transaction.
+		// Explicit nested transactions still provide their normal savepoints.
+		return work(tx.Session(&gorm.Session{SkipDefaultTransaction: true}))
 	})
 }
 func Check(tx *gorm.DB, incoming Generation) (bool, error) {

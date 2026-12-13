@@ -88,7 +88,7 @@ func floatPointer(value any) *float64 {
 	}
 	return &n
 }
-func MapSection(lesson, schedule, required snapshot.Row, weeks, params, people []snapshot.Row, children map[string][]snapshot.Row) (*SectionBuild, error) {
+func MapSection(lesson, schedule, required snapshot.Row, weeks []int64, params, people []snapshot.Row, children map[string][]snapshot.Row) (*SectionBuild, error) {
 	id, ok := integer(lesson["id"])
 	code := text(lesson["code"])
 	course, hasCourse := integer(firstRow(children["course"])["id"])
@@ -146,14 +146,7 @@ func MapSection(lesson, schedule, required snapshot.Row, weeks, params, people [
 	row.DesignPeriods = floatPointer(required["design"])
 	row.TestPeriods = floatPointer(required["test"])
 	row.ScheduleState = optionalText(schedule["scheduleState"])
-	if weeks != nil {
-		row.SuggestScheduleWeeks = []int64{}
-		for _, week := range weeks {
-			if value, ok := integer(week["value"]); ok {
-				row.SuggestScheduleWeeks = append(row.SuggestScheduleWeeks, value)
-			}
-		}
-	}
+	row.SuggestScheduleWeeks = weeks
 	row.SuggestScheduleWeekInfo = optionalText(schedule["suggestScheduleWeekInfo"])
 	if len(params) > 0 {
 		row.ScheduleJsonParams = params
@@ -169,6 +162,25 @@ func firstRow(rows []snapshot.Row) snapshot.Row {
 	}
 	return rows[0]
 }
+
+// Preserve missing lists as nil and present lists with no valid entries as
+// empty arrays. Keep source order and repeated week indices.
+func groupedWeeks(ctx context.Context, source *snapshot.Database, table string) (map[int64][]int64, error) {
+	groups := map[int64][]int64{}
+	err := source.EachChildValue(ctx, table, func(key, value any) {
+		parent, ok := integer(key)
+		if !ok {
+			return
+		}
+		if week, ok := integer(value); ok {
+			groups[parent] = append(groups[parent], week)
+		} else if groups[parent] == nil {
+			groups[parent] = []int64{}
+		}
+	})
+	return groups, err
+}
+
 func groupedRows(ctx context.Context, source *snapshot.Database, table string) (map[int64][]snapshot.Row, error) {
 	rows := map[int64][]snapshot.Row{}
 	err := source.Each(ctx, table, func(row snapshot.Row) error {
@@ -191,8 +203,12 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 	}); err != nil {
 		return nil, nil, err
 	}
+	weeks, err := groupedWeeks(ctx, source, jw+"_suggestScheduleWeeks")
+	if err != nil {
+		return nil, nil, err
+	}
 	groups := map[string]map[int64][]snapshot.Row{}
-	for _, suffix := range []string{"requiredPeriodInfo", "suggestScheduleWeeks", "scheduleJsonParams"} {
+	for _, suffix := range []string{"requiredPeriodInfo", "scheduleJsonParams"} {
 		rows, err := groupedRows(ctx, source, jw+"_"+suffix)
 		if err != nil {
 			return nil, nil, err
@@ -208,7 +224,7 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 	}
 	result := []SectionBuild{}
 	pairs := []SectionTeacherPair{}
-	err := source.Each(ctx, catalog, func(lesson snapshot.Row) error {
+	err = source.Each(ctx, catalog, func(lesson snapshot.Row) error {
 		semester, ok := integer(lesson["semester_id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || semester < minSemester || !hasParent {
@@ -230,7 +246,7 @@ func LoadSections(ctx context.Context, source *snapshot.Database, minSemester in
 		for _, suffix := range []string{"course", "openDepartment", "examMode", "teachLang", "adminClasses"} {
 			children[suffix] = groups[suffix][parent]
 		}
-		build, err := MapSection(lesson, schedule, firstRow(groups["requiredPeriodInfo"][store]), groups["suggestScheduleWeeks"][store], groups["scheduleJsonParams"][store], groups["dateTimePlacePersonText"][parent], children)
+		build, err := MapSection(lesson, schedule, firstRow(groups["requiredPeriodInfo"][store]), weeks[store], groups["scheduleJsonParams"][store], groups["dateTimePlacePersonText"][parent], children)
 		if err != nil {
 			return err
 		}

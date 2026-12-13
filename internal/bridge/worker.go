@@ -1,0 +1,127 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"time"
+
+	"github.com/Life-USTC/static-import-bridge/internal/importer"
+)
+
+// One worker owns a queue. The default manifest is reconciled periodically
+// even if no publisher notification arrives.
+type Worker struct {
+	Queue   *Queue
+	Request importer.Delivery
+	Process func(context.Context, importer.Delivery) (importer.Report, error)
+}
+
+func (w Worker) Run(ctx context.Context) error {
+	if err := w.Queue.Recover(ctx); err != nil {
+		return errors.New("cannot recover interrupted deliveries")
+	}
+	var reconcileAt time.Time
+	for ctx.Err() == nil {
+		outcome, err := w.once(ctx, !time.Now().Before(reconcileAt))
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			// Restart under the supervisor so an interrupted acknowledgment
+			// is recovered before the next claim.
+			return errors.New("cannot persist delivery state")
+		}
+		wait := 5 * time.Second
+		if outcome != "" {
+			reconcileAt = time.Now().Add(5 * time.Minute)
+			if outcome != "reconciled" {
+				wait = 500 * time.Millisecond
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+	return nil
+}
+
+func (w Worker) once(ctx context.Context, reconcile bool) (string, error) {
+	job, err := w.Queue.Claim(ctx)
+	if err != nil {
+		return "", err
+	}
+	if job == nil && !reconcile {
+		return "", nil
+	}
+	request := w.Request
+	if job != nil {
+		// Verify both signed fields before any artifact download, transaction
+		// or cache acknowledgment.
+		request.ManifestURL = job.ManifestURL
+		request.ExpectedSHA256 = job.SnapshotSHA256
+		request.ExpectedGeneratedAt = job.GeneratedAt
+	}
+	attempt, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	report, importErr := w.Process(attempt, request)
+	cancel()
+	if ctx.Err() != nil {
+		// Leave the row running so recovery can retry the same delivery.
+		return "", ctx.Err()
+	}
+	if importErr != nil {
+		// Database errors, HTTP bodies and connection details stay out of
+		// both the persistent queue and the process log.
+		log.Print("static import failed: ", failureReason(report, importErr))
+		if job == nil {
+			return "reconciled", nil
+		}
+		return "failed", w.Queue.Finish(ctx, job, "import_failed", nil)
+	}
+	if job == nil {
+		log.Print("static import: ", report.Outcome)
+		return "reconciled", nil
+	}
+	if !samePublication(job, report) {
+		log.Print("static import failed: snapshot identity mismatch")
+		return "failed", w.Queue.Finish(ctx, job, "snapshot_identity_mismatch", nil)
+	}
+	body, err := json.Marshal(report)
+	if err != nil {
+		return "", err
+	}
+	if err = w.Queue.Finish(ctx, job, "", body); err != nil {
+		return "", err
+	}
+	log.Print("static import: ", report.Outcome)
+	return "succeeded", nil
+}
+
+func samePublication(job *Delivery, report importer.Report) bool {
+	expected, err := time.Parse(time.RFC3339Nano, job.GeneratedAt)
+	if err != nil || job.SnapshotSHA256 != report.Snapshot.SHA256 {
+		return false
+	}
+	actual, err := time.Parse(time.RFC3339Nano, report.Snapshot.GeneratedAt)
+	return err == nil && expected.Equal(actual)
+}
+
+func failureReason(report importer.Report, err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline exceeded"
+	case errors.Is(err, importer.ErrStale):
+		return "stale publication"
+	case errors.Is(err, importer.ErrBusy):
+		return "import lease busy"
+	case errors.Is(err, importer.ErrConflict), errors.Is(err, importer.ErrIdentity), errors.Is(err, importer.ErrRevision):
+		return "incompatible publication"
+	case report.Outcome == "committed" || report.Outcome == "unchanged":
+		return "cache acknowledgment failed"
+	default:
+		return "publication could not be imported"
+	}
+}

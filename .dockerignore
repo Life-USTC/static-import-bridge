@@ -8,3 +8,4 @@ __pycache__
 deploy/static-import/tests
 tests/*
 !tests/fixtures
+!tests/integration

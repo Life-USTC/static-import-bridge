@@ -1,4 +1,3 @@
-import { describe } from "vitest";
 import {
   sectionInclude,
   teacherAssignmentPublicSelect,
@@ -6,219 +5,102 @@ import {
 } from "@/features/catalog/server/academic-query-includes";
 import { toSectionDetailDto } from "@/features/catalog/server/course-section-read-queries";
 import { prisma as appPrisma } from "@/lib/db/prisma";
-import { upsertExams, upsertSections } from "@/static-loader/import-sections";
-import {
-  type ExamBuild,
-  mapExam,
-  type SectionBuild,
-} from "@/static-loader/mappers";
+import { importPublication } from "../shared/bridge-publication";
 import { staticImporterTest as it } from "../shared/static-importer-fixture";
 
-describe("academic source metadata persistence", () => {
-  it("section.source-planning-metadata", {
-    tags: ["@StaticImport/Service"],
-  }, async ({
-    isolatedDatabase: { owner: db },
-    importer,
-    protocolRuntime,
-    expect,
-  }) => {
+const observed = new Date("2026-07-18T04:00:00Z");
+const service = { tags: ["@StaticImport/Service"] };
+const readSection = () =>
+  appPrisma.section.findUniqueOrThrow({
+    where: { jwId: 101 },
+    include: {
+      ...sectionInclude,
+      roomType: true,
+      schedules: true,
+      scheduleGroups: true,
+      teachers: { select: teacherPublicReferenceSelect },
+      teacherAssignments: { select: teacherAssignmentPublicSelect },
+      exams: { include: { examBatch: true, examRooms: true } },
+    },
+  });
+
+it(
+  "section.source-planning-metadata",
+  service,
+  async ({ isolatedDatabase: { name }, protocolRuntime, expect }) => {
     await protocolRuntime.run(async () => {
-      const marker = 1;
-      const { semester, course } = await db.$transaction(async (tx) => {
-        const semester = await tx.semester.create({
-          data: {
-            jwId: marker,
-            code: `metadata-${marker}`,
-            nameCn: "测试学期",
-          },
-        });
-        const course = await tx.course.create({
-          data: {
-            jwId: marker,
-            code: `metadata-${marker}`,
-            nameCn: "测试课程",
-          },
-        });
-        return { semester, course };
+      await importPublication(name, observed, (source) => {
+        source.exec(`
+        ALTER TABLE jw_ws_schedule_table_datum_result_lessonList_requiredPeriodInfo ADD COLUMN weeks;
+        INSERT INTO jw_ws_schedule_table_datum_result_lessonList_requiredPeriodInfo VALUES (22,21,401,18);
+        ALTER TABLE catalog_teach_lesson_list_for_teach_adminClasses ADD COLUMN cn;
+        INSERT INTO catalog_teach_lesson_list_for_teach_adminClasses VALUES (12,11,401,'源行政班');
+      `);
       });
-      const build: SectionBuild = {
-        jwId: marker,
-        code: "TEST.01",
-        courseJwId: marker,
-        semesterCode: marker,
-        requiredWeeks: 18,
-        catalogAdminClasses: [{ nameCn: "源行政班", nameEn: null }],
-      };
-      const sectionMap = await importer.$transaction((tx) =>
-        upsertSections(
-          tx,
-          [build],
-          new Map([[marker, semester.id]]),
-          new Map(),
-          new Map([[marker, course.id]]),
-          {
-            courseCategory: new Map(),
-            courseClassify: new Map(),
-            courseGradation: new Map(),
-            courseType: new Map(),
-            educationLevel: new Map(),
-            classType: new Map(),
-            examMode: new Map(),
-            teachLanguage: new Map(),
-          },
-          new Map(),
-          new Map(),
-        ),
-      );
-      const exam: ExamBuild = {
-        jwId: marker,
-        sectionJwId: marker,
-        rooms: [],
-        grades: "2021,2022",
-        adminClassNames: "源行政班",
-        monitors: [
-          { jwId: 12345, nameCn: "监考教师", nameEn: "Test Monitor" },
-          { jwId: 8535, nameCn: null, nameEn: null },
-        ],
-      };
-      await importer.$transaction((tx) =>
-        upsertExams(tx, [exam], sectionMap, new Map()),
-      );
-      const read = () =>
-        protocolRuntime.request(() =>
-          appPrisma.section.findUniqueOrThrow({
-            where: { jwId: marker },
-            include: {
-              ...sectionInclude,
-              roomType: true,
-              schedules: true,
-              scheduleGroups: true,
-              teachers: { select: teacherPublicReferenceSelect },
-              teacherAssignments: { select: teacherAssignmentPublicSelect },
-              exams: { include: { examBatch: true, examRooms: true } },
-            },
-          }),
-        );
-      const dto = toSectionDetailDto(await read(), "zh-cn");
+      const row = await protocolRuntime.request(readSection);
+      const dto = toSectionDetailDto(row, "zh-cn");
       expect(dto.requiredWeeks).toBe(18);
-      expect(dto.catalogAdminClasses).toEqual(build.catalogAdminClasses);
+      expect(dto.catalogAdminClasses).toEqual([
+        { nameCn: "源行政班", nameEn: null },
+      ]);
       expect(dto.adminClasses).toEqual([]);
-      expect(dto.exams[0]).toMatchObject({
-        grades: exam.grades,
-        adminClassNames: exam.adminClassNames,
-        monitors: exam.monitors,
-      });
-      await importer.$transaction((tx) =>
-        upsertExams(
-          tx,
-          [{ jwId: marker, sectionJwId: marker, rooms: [] }],
-          sectionMap,
-          new Map(),
-        ),
+    });
+  },
+);
+
+it(
+  "exam.source-audience-and-monitors",
+  service,
+  async ({ isolatedDatabase: { name, owner }, protocolRuntime, expect }) => {
+    await protocolRuntime.run(async () => {
+      const monitors = `
+      ALTER TABLE catalog_teach_exam_list ADD COLUMN grades;
+      ALTER TABLE catalog_teach_exam_list ADD COLUMN adminclasseNames;
+      UPDATE catalog_teach_exam_list SET grades='2025,2026', adminclasseNames='Source class';
+      ALTER TABLE catalog_teach_exam_list_monitors ADD COLUMN id;
+      ALTER TABLE catalog_teach_exam_list_monitors ADD COLUMN cn;
+      ALTER TABLE catalog_teach_exam_list_monitors ADD COLUMN en;
+      ALTER TABLE catalog_teach_exam_list_monitors ADD COLUMN email;
+      ALTER TABLE catalog_teach_exam_list_monitors ADD COLUMN userId;
+      INSERT INTO catalog_teach_exam_list_monitors VALUES
+        (1,71,401,123,'Same name','Monitor','private@example.test','must-not-link'),
+        (2,71,401,456,'Same name',NULL,NULL,NULL),
+        (3,71,401,789,NULL,NULL,NULL,NULL);
+    `;
+      await expect(
+        importPublication(name, observed, (source) => {
+          source.exec(
+            monitors +
+              "UPDATE catalog_teach_exam_list_monitors SET id=NULL WHERE id=123",
+          );
+        }),
+      ).rejects.toThrow();
+      expect(await owner.staticImportState.count()).toBe(0);
+
+      await importPublication(name, observed, (source) =>
+        source.exec(monitors),
       );
-      expect(toSectionDetailDto(await read(), "zh-cn").exams[0]).toMatchObject({
+      const row = await protocolRuntime.request(readSection);
+      for (const locale of ["zh-cn", "en-us"] as const) {
+        const exam = toSectionDetailDto(row, locale).exams[0];
+        expect(exam.grades).toBe("2025,2026");
+        expect(exam.adminClassNames).toBe("Source class");
+        expect(exam.monitors).toEqual([
+          { jwId: 123, nameCn: "Same name", nameEn: "Monitor" },
+          { jwId: 456, nameCn: "Same name", nameEn: null },
+          { jwId: 789, nameCn: null, nameEn: null },
+        ]);
+      }
+      expect(
+        await owner.teacher.count({ where: { nameCn: "Same name" } }),
+      ).toBe(0);
+      await importPublication(name, new Date(observed.getTime() + 1000));
+      const updated = await protocolRuntime.request(readSection);
+      expect(toSectionDetailDto(updated, "zh-cn").exams[0]).toMatchObject({
         grades: null,
         adminClassNames: null,
         monitors: [],
       });
     });
-  });
-});
-
-it("exam.source-audience-and-monitors", {
-  tags: ["@StaticImport/Service"],
-}, async ({
-  isolatedDatabase: { owner: db },
-  importer,
-  protocolRuntime,
-  expect,
-}) => {
-  await protocolRuntime.run(async () => {
-    const marker = 1;
-    const section = await db.$transaction(async (tx) => {
-      const course = await tx.course.create({
-        data: {
-          jwId: marker,
-          code: String(marker),
-          nameCn: "Monitor identity test",
-        },
-      });
-      const section = await tx.section.create({
-        data: { jwId: marker, code: String(marker), courseId: course.id },
-      });
-      return section;
-    });
-    const mapped = mapExam(
-      { id: marker, grades: "2025,2026", adminclasseNames: "Source class" },
-      { id: marker },
-      undefined,
-      [],
-      [
-        {
-          id: 123,
-          cn: "Same name",
-          en: "Monitor",
-          email: "must-not-publish@example.test",
-          userId: "must-not-link",
-        },
-        { id: 456, cn: "Same name" },
-        { id: 789 },
-      ],
-    );
-    if (!mapped) throw new Error("Expected exam mapping");
-    expect(() =>
-      mapExam(
-        { id: marker },
-        { id: marker },
-        undefined,
-        [],
-        [{ cn: "Same name" }],
-      ),
-    ).toThrow("no upstream identity");
-    const expected = [
-      { jwId: 123, nameCn: "Same name", nameEn: "Monitor" },
-      { jwId: 456, nameCn: "Same name", nameEn: null },
-      { jwId: 789, nameCn: null, nameEn: null },
-    ];
-    expect(mapped.monitors).toEqual(expected);
-    await importer.$transaction((tx) =>
-      upsertExams(tx, [mapped], new Map([[marker, section.id]]), new Map()),
-    );
-    const read = () =>
-      protocolRuntime.request(() =>
-        appPrisma.section.findUniqueOrThrow({
-          where: { id: section.id },
-          include: {
-            ...sectionInclude,
-            roomType: true,
-            schedules: true,
-            scheduleGroups: true,
-            teachers: { select: teacherPublicReferenceSelect },
-            teacherAssignments: { select: teacherAssignmentPublicSelect },
-            exams: { include: { examBatch: true, examRooms: true } },
-          },
-        }),
-      );
-    for (const locale of ["zh-cn", "en-us"] as const) {
-      const exam = toSectionDetailDto(await read(), locale).exams[0];
-      expect(exam.grades).toBe("2025,2026");
-      expect(exam.adminClassNames).toBe("Source class");
-      expect(exam.monitors).toEqual(expected);
-    }
-    expect(await db.teacher.count({ where: { nameCn: "Same name" } })).toBe(0);
-    await importer.$transaction((tx) =>
-      upsertExams(
-        tx,
-        [{ jwId: marker, sectionJwId: marker, rooms: [] }],
-        new Map([[marker, section.id]]),
-        new Map(),
-      ),
-    );
-    expect(toSectionDetailDto(await read(), "zh-cn").exams[0]).toMatchObject({
-      grades: null,
-      adminClassNames: null,
-      monitors: [],
-    });
-  });
-});
+  },
+);

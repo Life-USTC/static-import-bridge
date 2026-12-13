@@ -25,13 +25,23 @@ type CampusOccurrence struct {
 }
 
 func SelectCampuses(items []CampusOccurrence) ([]Campus, error) {
+	type observation struct {
+		id, semester int64
+		source       string
+	}
+	// A campus can occur once per lesson. Only distinct term/source pairs
+	// participate in selection, but repeated observations must still agree.
+	seen := map[observation]Campus{}
 	groups := map[int64][]CampusOccurrence{}
 	for _, item := range items {
-		for _, old := range groups[item.Campus.JwID] {
-			if old.Semester == item.Semester && old.Source == item.Source && !reflect.DeepEqual(old.Campus, item.Campus) {
+		key := observation{item.Campus.JwID, item.Semester, item.Source}
+		if old, ok := seen[key]; ok {
+			if !reflect.DeepEqual(old, item.Campus) {
 				return nil, fmt.Errorf("campus %d has conflicting %s metadata", item.Campus.JwID, item.Source)
 			}
+			continue
 		}
+		seen[key] = item.Campus
 		groups[item.Campus.JwID] = append(groups[item.Campus.JwID], item)
 	}
 	ids := []int64{}

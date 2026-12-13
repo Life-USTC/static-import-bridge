@@ -2,6 +2,7 @@ package importer
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -49,6 +50,21 @@ func TestPostgresSectionLifecycle(t *testing.T) {
 			return err
 		}
 		input := PresenceInput{ObservedAt: observed, SemesterIDs: []int64{scoped}, SeenSectionJwIDs: []int64{1904, 1906}, SnapshotSHA256: strings.Repeat("a", 64)}
+		// A full semester can exceed the PostgreSQL bind parameter limit.
+		for i := range int64(70_000) {
+			input.SeenSectionJwIDs = append(input.SeenSectionJwIDs, i+10_000)
+		}
+		// JSONB rejects a NUL in the audit metadata after the lifecycle
+		// updates. Both updates must roll back with the failed audit.
+		err = tx.Transaction(func(inner *gorm.DB) error {
+			bad := input
+			bad.SnapshotSHA256 = "invalid\x00snapshot"
+			_, err := ReconcileSectionPresence(inner, bad)
+			return err
+		})
+		if err == nil {
+			t.Fatal("invalid audit metadata committed")
+		}
 		stats, err := ReconcileSectionPresence(tx, input)
 		if err != nil {
 			return err
@@ -61,7 +77,7 @@ func TestPostgresSectionLifecycle(t *testing.T) {
 		if acquired {
 			t.Fatal("lifecycle lock does not match Server namespace")
 		}
-		if stats.DeactivatedCount != 1 || stats.ReactivatedCount != 1 || stats.Before.Active != 2 || stats.Before.Retired != 1 || stats.After.Active != 2 {
+		if stats.SeenSectionCount != 70_002 || stats.DeactivatedCount != 1 || stats.ReactivatedCount != 1 || stats.Before.Active != 2 || stats.Before.Retired != 1 || stats.After.Active != 2 {
 			t.Fatalf("stats %+v", stats)
 		}
 		replay, err := ReconcileSectionPresence(tx, input)
@@ -98,7 +114,7 @@ func TestPostgresSectionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range persisted {
-		if (row.JwID == 1905) != (row.RetiredAt != nil) {
+		if (row.JwID == 1905) != (row.RetiredAt != nil) || row.RetiredAt != nil && !row.RetiredAt.Equal(observed) {
 			t.Fatalf("lifecycle state %+v", row)
 		}
 	}
@@ -110,8 +126,22 @@ func TestPostgresSectionLifecycle(t *testing.T) {
 		t.Fatalf("audit rows %d", len(audits))
 	}
 	for _, audit := range audits {
-		if audit.Metadata["snapshotSha256"] != strings.Repeat("a", 64) || audit.Metadata["source"] != "static-loader" {
-			t.Fatal("audit metadata")
+		const format = "2006-01-02T15:04:05.000Z"
+		metadata := map[string]any{
+			"source":         "static-loader",
+			"observedAt":     observed.Format(format),
+			"snapshotSha256": strings.Repeat("a", 64),
+			"jwId":           float64(1905),
+		}
+		action := "section_retire"
+		if audit.TargetID == strconv.FormatInt(rows[2].ID, 10) {
+			action = "section_reactivate"
+			metadata["jwId"] = float64(1906)
+			metadata["previousRetiredAt"] = observed.Add(-time.Hour).Format(format)
+		}
+		if audit.TargetType != "section" || audit.Action != action || audit.Channel != "web" ||
+			audit.Outcome != "success" || !maps.Equal(audit.Metadata, metadata) {
+			t.Fatalf("unexpected lifecycle audit %+v", audit)
 		}
 	}
 }

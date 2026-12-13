@@ -19,7 +19,14 @@ func TestCampusSourcePriorityAndFallback(t *testing.T) {
 			t.Fatalf("selected %+v", campuses[0])
 		}
 	}
-	if _, err := SelectCampuses(append(records, CampusOccurrence{202501, "catalog", Campus{JwID: 1, NameCN: "冲突名称"}})); err == nil {
+	repeated := make([]CampusOccurrence, 6000)
+	for i := range repeated {
+		repeated[i] = records[i%len(records)]
+	}
+	if selected, err := SelectCampuses(repeated); err != nil || len(selected) != 1 || selected[0].NameCN != "目录校区" {
+		t.Fatalf("repeated campus selection %+v %v", selected, err)
+	}
+	if _, err := SelectCampuses(append(repeated, CampusOccurrence{202501, "catalog", Campus{JwID: 1, NameCN: "冲突名称"}})); err == nil {
 		t.Fatal("conflicting campus metadata accepted")
 	}
 }

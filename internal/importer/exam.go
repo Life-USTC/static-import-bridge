@@ -67,12 +67,25 @@ func MapExam(row, lesson, batch snapshot.Row, rooms, monitors []snapshot.Row) (*
 		item.Monitors = append(item.Monitors, ExamMonitor{jw, optionalText(monitor["cn"]), optionalText(monitor["en"])})
 	}
 	result := ExamBuild{Exam: item, SectionJwID: section, ExamBatchJwID: intPointer(batch["id"]), Rooms: []ExamRoom{}}
+	// Deduplicate before replacing a missing headcount with zero. Counts are
+	// part of room identity and the first source position determines order.
+	type roomKey struct {
+		name     string
+		count    int64
+		hasCount bool
+	}
+	seen := make(map[roomKey]bool, len(rooms))
 	for _, row := range rooms {
 		room := text(row["room"])
 		if room == "" {
 			continue
 		}
-		count, _ := integer(row["count"])
+		count, hasCount := integer(row["count"])
+		key := roomKey{room, count, hasCount}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		result.Rooms = append(result.Rooms, ExamRoom{Room: room, Count: count})
 	}
 	return &result, nil
