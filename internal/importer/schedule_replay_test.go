@@ -42,14 +42,16 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		checkInsertedSchedules(t, tx, section.ID, groups[39005])
 		builds := make([]ScheduleBuild, 1004)
 		for i := range builds {
 			place := fmt.Sprintf("room-%04d", i)
 			period := float64(i) + 0.5
+			exercise := i%2 == 0
 			builds[i] = ScheduleBuild{
 				Schedule:    Schedule{Weekday: 2, WeekIndex: 1, StartTime: 750, EndTime: 835, StartUnit: 1, EndUnit: 1, CustomPlace: &place},
 				SectionJwID: section.JwID, GroupJwID: 39005,
-				Teachers: []TeacherParticipation{{TeacherJwID: 39003, Periods: &period}, {TeacherJwID: 39004}},
+				Teachers: []TeacherParticipation{{TeacherJwID: 39003, Periods: &period, ExerciseClass: &exercise}, {TeacherJwID: 39004}},
 			}
 		}
 		// Put the insert boundary between two teachers of the same slot.
@@ -62,6 +64,7 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 			Place           string
 			Teacher         int64
 			Periods         *float64
+			ExerciseClass   *bool
 			ScheduleVersion string
 			LinkVersion     string
 		}
@@ -73,7 +76,7 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 		read := func() versions {
 			t.Helper()
 			var rows []version
-			err := tx.Raw(`SELECT s.id, s."customPlace" AS place, t."B" AS teacher, t.periods,
+			err := tx.Raw(`SELECT s.id, s."customPlace" AS place, t."B" AS teacher, t.periods, t."exerciseClass" AS exercise_class,
        s.ctid::text AS schedule_version, t.ctid::text AS link_version
        FROM "Schedule" s JOIN "_ScheduleTeachers" t ON t."A"=s.id
        WHERE s."sectionId"=?`, section.ID).Scan(&rows).Error
@@ -97,7 +100,7 @@ func TestPostgresScheduleLinkReplay(t *testing.T) {
 				for _, teacher := range slot.Teachers {
 					k := key{*slot.CustomPlace, teachers[teacher.TeacherJwID]}
 					got, ok := rows[k]
-					if !ok || !reflect.DeepEqual(got.Periods, teacher.Periods) {
+					if !ok || !reflect.DeepEqual(got.Periods, teacher.Periods) || !reflect.DeepEqual(got.ExerciseClass, teacher.ExerciseClass) {
 						t.Fatalf("incorrect participation for %+v", k)
 					}
 					want++
