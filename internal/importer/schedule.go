@@ -206,7 +206,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 		hasTeacher, hasPerson bool
 	}
 	assignments := map[int64][]assignedTeacher{}
-	err := source.EachBorrowed(ctx, lessonTable+"_teacherAssignmentList", func(row snapshot.Row) error {
+	err := source.EachColumns(ctx, lessonTable+"_teacherAssignmentList", []string{"parent_store_id", "teacherId", "name", "personId"}, func(row snapshot.Row) error {
 		parent, ok := integer(row["parent_store_id"])
 		if !ok {
 			return nil
@@ -235,7 +235,7 @@ func readSchedules(ctx context.Context, source *snapshot.Database, imported map[
 	}
 	var totalLessons, importedLessons int64
 	var assignmentPairs []SectionTeacherPair
-	err = source.EachBorrowed(ctx, lessonTable, func(lesson snapshot.Row) error {
+	err = source.EachColumns(ctx, lessonTable, []string{"id", "store_id"}, func(lesson snapshot.Row) error {
 		totalLessons++
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])

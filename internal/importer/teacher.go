@@ -275,7 +275,8 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 	if err != nil {
 		return TeacherPlan{}, err
 	}
-	err = source.EachBorrowed(ctx, "jw_ws_schedule_table_datum_result_lessonList", func(lesson snapshot.Row) error {
+	lessonFields := []string{"id", "store_id", "semester_id"}
+	err = source.EachColumns(ctx, "jw_ws_schedule_table_datum_result_lessonList", lessonFields, func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent {
@@ -306,7 +307,7 @@ func LoadTeachers(ctx context.Context, source *snapshot.Database) (TeacherPlan, 
 		return TeacherPlan{}, err
 	}
 	catalog := make([]CatalogTeacherOccurrence, 0, len(catalogAssignments))
-	err = source.EachBorrowed(ctx, "catalog_teach_lesson_list_for_teach", func(lesson snapshot.Row) error {
+	err = source.EachColumns(ctx, "catalog_teach_lesson_list_for_teach", lessonFields, func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,15 @@ CREATE INDEX by_child ON "group"(parent_store_id, "select" DESC);
 	scans := map[string]func(context.Context, func(any)) error{
 		"borrowed": func(ctx context.Context, visit func(any)) error {
 			return db.EachBorrowed(ctx, "group", func(r Row) error {
+				visit(r["select"])
+				return nil
+			})
+		},
+		"projected": func(ctx context.Context, visit func(any)) error {
+			return db.EachColumns(ctx, "group", []string{"optional", "select"}, func(r Row) error {
+				if len(r) != 2 || r["optional"] != nil {
+					return fmt.Errorf("unexpected projection: %v", r)
+				}
 				visit(r["select"])
 				return nil
 			})

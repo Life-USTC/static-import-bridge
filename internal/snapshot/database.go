@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -89,6 +90,33 @@ func (d *Database) Each(ctx context.Context, table string, visit func(Row) error
 // individual values but must not retain or modify the map.
 func (d *Database) EachBorrowed(ctx context.Context, table string, visit func(Row) error) error {
 	return d.each(ctx, table, make(Row), visit)
+}
+
+// EachColumns borrows a row containing just the requested columns. An
+// absent column has the same nil value as a missing key in EachBorrowed.
+func (d *Database) EachColumns(ctx context.Context, table string, columns []string, visit func(Row) error) error {
+	if len(columns) == 0 {
+		return errors.New("no snapshot fields requested")
+	}
+	fields, err := d.Fields(ctx, table)
+	if err != nil {
+		return err
+	}
+	projection := make([]string, len(columns))
+	for i, column := range columns {
+		if !identifier.MatchString(column) {
+			return errors.New("invalid snapshot field")
+		}
+		name := d.db.Statement.Quote(column)
+		if !slices.Contains(fields, column) {
+			name = "NULL AS " + name
+		}
+		projection[i] = name
+	}
+	// A covering index on the narrow projection can change source order.
+	query := d.db.WithContext(ctx).Table(d.db.Statement.Quote(table) + " NOT INDEXED").
+		Select(strings.Join(projection, ","))
+	return scanQuery(ctx, query, make(Row, len(columns)), visit)
 }
 
 func (d *Database) each(ctx context.Context, table string, reuse Row, visit func(Row) error) error {
