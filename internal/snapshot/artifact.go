@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"net/http"
@@ -191,7 +192,37 @@ func publish(ctx context.Context, dir, path string, reader io.Reader, a Artifact
 	}
 	return os.Rename(file.Name(), path)
 }
-func Materialize(ctx context.Context, client *http.Client, manifestURL, cache string, m Manifest) (string, error) {
+
+// verifiedGzip checks the complete compressed identity when gzip reaches EOF.
+// publish waits for that EOF as well as the raw identity before renaming.
+type verifiedGzip struct {
+	io.Reader
+	source   *io.LimitedReader
+	digest   hash.Hash
+	artifact Artifact
+}
+
+func (r verifiedGzip) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err == io.EOF && (r.source.N != 1 || hex.EncodeToString(r.digest.Sum(nil)) != r.artifact.SHA256) {
+		return n, errors.New("compressed artifact size or SHA-256 mismatch")
+	}
+	return n, err
+}
+
+func publishExpanded(ctx context.Context, cache, raw string, body io.Reader, m Manifest) error {
+	source := &io.LimitedReader{R: contextReader{ctx, body}, N: m.Compressed.Size + 1}
+	digest := sha256.New()
+	stream := bufio.NewReaderSize(io.TeeReader(source, digest), 128<<10)
+	reader, err := gzip.NewReader(stream)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	return publish(ctx, cache, raw, verifiedGzip{reader, source, digest, m.Compressed.Artifact}, m.Snapshot)
+}
+
+func Materialize(ctx context.Context, client *http.Client, manifestURL, cache string, m Manifest, cacheLimit *int64) (string, error) {
 	if err := m.Validate(); err != nil {
 		return "", err
 	}
@@ -207,7 +238,12 @@ func Materialize(ctx context.Context, client *http.Client, manifestURL, cache st
 	if _, err = endpoint(target); err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(cache, 0750); err != nil {
+	if cacheLimit != nil {
+		err = Reserve(ctx, cache, m, *cacheLimit)
+	} else {
+		err = os.MkdirAll(cache, 0750)
+	}
+	if err != nil {
 		return "", err
 	}
 	raw := filepath.Join(cache, m.Snapshot.SHA256+".sqlite")
@@ -222,6 +258,19 @@ func Materialize(ctx context.Context, client *http.Client, manifestURL, cache st
 		body, err := fetch(ctx, client, target)
 		if err != nil {
 			return "", err
+		}
+		// Avoid exceeding the worker budget for a cold fetch when the raw
+		// file fits on its own. Keep the normal recovery path for a gzip
+		// already present, including replacing a corrupt retry copy.
+		if cacheLimit != nil && m.Snapshot.Size <= *cacheLimit && m.Compressed.Size > *cacheLimit-m.Snapshot.Size {
+			if _, err = os.Lstat(compressed); errors.Is(err, os.ErrNotExist) {
+				err = publishExpanded(ctx, cache, raw, body, m)
+				body.Close()
+				if err != nil {
+					return "", err
+				}
+				return raw, nil
+			}
 		}
 		err = publish(ctx, cache, compressed, body, m.Compressed.Artifact)
 		body.Close()

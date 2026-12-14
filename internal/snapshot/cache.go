@@ -30,8 +30,8 @@ func Reserve(ctx context.Context, dir string, m Manifest, limit int64) error {
 	if err != nil {
 		return err
 	}
-	// The first download needs space for both artifacts even when neither
-	// exists yet. Subtract separately so their sum cannot overflow int64.
+	// Reserve both artifacts to leave room for an existing compressed retry
+	// copy. Subtract separately so their sum cannot overflow int64.
 	remaining := max(0, limit-m.Snapshot.Size)
 	remaining = max(0, remaining-m.Compressed.Size)
 	raw := m.Snapshot.SHA256 + ".sqlite"
