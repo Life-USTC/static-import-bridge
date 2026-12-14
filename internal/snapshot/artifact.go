@@ -99,12 +99,18 @@ func fetch(ctx context.Context, client *http.Client, target string) (io.ReadClos
 	return response.Body, nil
 }
 func ReadManifest(ctx context.Context, client *http.Client, target string) (Manifest, error) {
-	var m Manifest
 	body, err := fetch(ctx, client, target)
 	if err != nil {
-		return m, err
+		return Manifest{}, err
 	}
 	defer body.Close()
+	return DecodeManifest(body)
+}
+
+// DecodeManifest validates a manifest from either a publication or a saved
+// local copy using the same format and bounds.
+func DecodeManifest(body io.Reader) (Manifest, error) {
+	var m Manifest
 	data, err := io.ReadAll(io.LimitReader(body, 65537))
 	if err != nil {
 		return m, err

@@ -32,7 +32,10 @@ func env(name, fallback string) string {
 }
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: static-import-bridge webhook|worker|healthcheck|load|load-manifest|update"
+	const usage = "usage: static-import-bridge webhook|worker|healthcheck|load|load-manifest|review-rooms|update"
+	if len(args) > 0 && args[0] == "review-rooms" {
+		return reviewRoomsCommand(ctx, args[1:])
+	}
 	if len(args) != 1 {
 		return errors.New(usage)
 	}
