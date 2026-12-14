@@ -97,7 +97,7 @@ func LoadTeacherAssignments(ctx context.Context, source *snapshot.Database, impo
 	}
 	result := make([]TeacherAssignmentBuild, 0, len(assignments))
 	pairs := []AdminClassSectionPair{}
-	err = source.EachBorrowed(ctx, lessonTable, func(lesson snapshot.Row) error {
+	err = source.EachColumns(ctx, lessonTable, []string{"id", "store_id"}, func(lesson snapshot.Row) error {
 		section, ok := integer(lesson["id"])
 		parent, hasParent := integer(lesson["store_id"])
 		if !ok || !hasParent || !imported[section] {

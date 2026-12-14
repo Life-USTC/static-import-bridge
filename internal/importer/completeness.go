@@ -130,7 +130,7 @@ func ValidateCompleteness(ctx context.Context, source *snapshot.Database, metada
 	}
 	result.CatalogMinSemester = min
 	semesters := map[int64]*semesterFetchState{}
-	err = source.Each(ctx, "catalog_teach_semester_list", func(row snapshot.Row) error {
+	err = source.EachColumns(ctx, "catalog_teach_semester_list", []string{"id"}, func(row snapshot.Row) error {
 		if id, ok := strictRowInteger(row["id"]); ok && id >= min {
 			semesters[id] = &semesterFetchState{}
 		}
@@ -165,7 +165,7 @@ func ValidateCompleteness(ctx context.Context, source *snapshot.Database, metada
 		return result, err
 	}
 	sections := map[int64]bool{}
-	err = source.Each(ctx, lessonSource, func(row snapshot.Row) error {
+	err = source.EachColumns(ctx, lessonSource, []string{"semester_id", "id"}, func(row snapshot.Row) error {
 		semester, ok := strictRowInteger(row["semester_id"])
 		state := semesters[semester]
 		if !ok || state == nil {
@@ -185,7 +185,7 @@ func ValidateCompleteness(ctx context.Context, source *snapshot.Database, metada
 	if err != nil {
 		return result, err
 	}
-	err = source.Each(ctx, "upstream_fetches", func(row snapshot.Row) error {
+	err = source.EachColumns(ctx, "upstream_fetches", []string{"source", "context", "ok"}, func(row snapshot.Row) error {
 		sourceName := text(row["source"])
 		if sourceName != lessonSource && sourceName != examSource && sourceName != scheduleSource {
 			return nil
