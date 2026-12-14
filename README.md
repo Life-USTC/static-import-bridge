@@ -68,8 +68,12 @@ to the operating system before waiting for the next delivery.
 
 The worker reserves space for the incoming SQLite file and compressed copy
 within a 2 GiB cache budget. It evicts older snapshots and removes interrupted
-writes. The active snapshot and its verified compressed retry copy take
-precedence over the budget. One-shot imports leave other generations in place.
+writes. On a cold fetch where only the SQLite file fits, the worker expands
+directly into a temporary file and verifies both sizes and SHA-256 digests
+before publishing the SQLite file. A retry can reuse the verified SQLite file
+or an existing compressed copy. An interrupted stream before publication
+must download again. Existing active cache entries take precedence over the
+budget. One-shot imports leave other generations in place.
 
 A long-running worker keeps a bounded set of reference rows and digests from
 its last commit. SQLite table fingerprints, source scope and database state

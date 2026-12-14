@@ -79,12 +79,7 @@ func (d Delivery) Process(ctx context.Context, db *gorm.DB, client *http.Client)
 			return report, d.Purge.complete(ctx, db, client, report)
 		}
 	}
-	if d.CacheLimitBytes != nil {
-		if err = snapshot.Reserve(ctx, d.CacheDir, m, *d.CacheLimitBytes); err != nil {
-			return Report{}, err
-		}
-	}
-	path, err := snapshot.Materialize(ctx, client, d.ManifestURL, d.CacheDir, m)
+	path, err := snapshot.Materialize(ctx, client, d.ManifestURL, d.CacheDir, m, d.CacheLimitBytes)
 	if err != nil {
 		return Report{}, err
 	}
