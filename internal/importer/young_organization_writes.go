@@ -162,15 +162,14 @@ func associateYoungSources(tx *gorm.DB, names map[string]YoungOrganizationName) 
 		hashes = append(hashes, name.SHA256)
 	}
 	// Include links left by an older worker before canonical organizations existed.
+	// A per-source anti-join can repeatedly scan dead rows in a mostly empty
+	// target table. Compare the whole sets with EXCEPT.
 	err := tx.Exec(`INSERT INTO "YoungOrganization" ("sourceId", name, "nameObservedAt", "nameSourceSha256")
 SELECT missing."sourceId", evidence.name, evidence.observed, evidence.sha
 FROM (
-    SELECT DISTINCT source."sourceId"
-    FROM "YoungEventOrganizationSource" AS source
-    WHERE NOT EXISTS (
-        SELECT 1 FROM "YoungOrganization" AS current
-        WHERE current."sourceId" = source."sourceId"
-    )
+    SELECT "sourceId" FROM "YoungEventOrganizationSource"
+    EXCEPT
+    SELECT "sourceId" FROM "YoungOrganization"
 ) AS missing
 LEFT JOIN unnest(?::text[], ?::text[], ?::timestamp[], ?::text[]) AS evidence(id, name, observed, sha)
     ON evidence.id = missing."sourceId"
@@ -179,13 +178,9 @@ ON CONFLICT ("sourceId") DO NOTHING`, ids, labels, observed, hashes).Error
 		return err
 	}
 	return tx.Exec(`INSERT INTO "YoungEventOrganizationMember" ("eventId", role, "organizationSourceId")
-SELECT source."eventId", source.role, source."sourceId"
-FROM "YoungEventOrganizationSource" AS source
-WHERE NOT EXISTS (
-    SELECT 1 FROM "YoungEventOrganizationMember" AS current
-    WHERE current."eventId" = source."eventId" AND current.role = source.role
-        AND current."organizationSourceId" = source."sourceId"
-)
+SELECT "eventId", role, "sourceId" FROM "YoungEventOrganizationSource"
+EXCEPT
+SELECT "eventId", role, "organizationSourceId" FROM "YoungEventOrganizationMember"
 ON CONFLICT ("eventId", role, "organizationSourceId") DO NOTHING`).Error
 }
 
