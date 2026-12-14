@@ -63,6 +63,8 @@ func (d *Database) EachSchedule(ctx context.Context, visit func(*ScheduleRow) er
 
 type ScheduleScan struct {
 	Terms []int64
+	// Section limits an inspection to one lesson across all source semesters.
+	Section int64
 	// SectionOrder requests the write order and a zero-based sectionOrdinal.
 	// Leave empty for the semester order used by persisted digests.
 	SectionOrder []int64
@@ -104,6 +106,9 @@ func (d *Database) EachScheduleIn(ctx context.Context, scan ScheduleScan, visit 
 		slots = slots.Order(term)
 	}
 	slots = slots.Order("slot.store_id")
+	if scan.Section > 0 {
+		slots = slots.Where("CAST(CAST(slot.lessonId AS NUMERIC) AS INTEGER) = ?", scan.Section)
+	}
 	terms := scan.Terms
 	if len(terms) > 0 {
 		slots = slots.Where(term+" IN ?", terms)

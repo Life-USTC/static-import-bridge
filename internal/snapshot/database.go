@@ -23,11 +23,21 @@ type Database struct {
 }
 
 func OpenDatabase(path string) (*Database, error) {
+	return openDatabase(path, "mode=ro&_query_only=1")
+}
+
+// OpenImmutableDatabase opens a verified snapshot whose bytes will remain
+// fixed for the duration of the inspection.
+func OpenImmutableDatabase(path string) (*Database, error) {
+	return openDatabase(path, "mode=ro&_query_only=1&immutable=1")
+}
+
+func openDatabase(path, options string) (*Database, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: "mode=ro&_query_only=1"}
+	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: options}
 	db, err := gorm.Open(sqlite.Open(uri.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		return nil, err

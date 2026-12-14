@@ -125,6 +125,38 @@ commands accept `ALLOW_SKIPPING_POST_IMPORT_CACHE_PURGE=true` for a local
 test without purge credentials. They print a JSON report and can also write
 it to `STATIC_LOADER_STATS_FILE`.
 
+## Review possible room changes
+
+Save each publication's manifest and SQLite archive before it is replaced.
+Expand each archive into a separate local SQLite file and keep the files
+unchanged during the review. Provide one JW section ID.
+
+```sh
+static-import-bridge review-rooms -section 101 \
+  -before before/life-ustc-static.sqlite -before-manifest before/snapshot-manifest.json \
+  -after after/life-ustc-static.sqlite -after-manifest after/snapshot-manifest.json
+```
+
+The command reads the files and prints JSON. It verifies the raw SQLite sizes,
+hashes, generations and completeness evidence. The review uses local files
+alone. It needs no connection to Server or account credentials.
+
+- `compared` gives the room candidates in the earlier-to-later direction.
+  Review their group, date, time and room IDs against the school timetable.
+  Ambiguous and other differences have separate counts. A one-sided slot
+  contributes to other differences.
+- `unchanged` means the verified, mapped section schedules match. `replay`
+  means both inputs have the same verified snapshot.
+- `skipped` means the inputs provide insufficient comparable coverage.
+  The report includes coverage for each publication, including unavailable,
+  retained and missing sections.
+
+An apparent room change requires one dated slot on each side of the full
+non-room key, matching fields and teacher participation, and two known rooms
+in the semester. An explicit custom place takes precedence over the room.
+The comparison uses JW room IDs. Review room-directory name and code changes
+separately. Use the school timetable to confirm the underlying change.
+
 ## Cross-repository checks
 
 | Check | What it verifies |
