@@ -78,6 +78,15 @@ func TestPostgresYoungFreshnessAndOrganizationEvidence(t *testing.T) {
 	count(tx.Model(&youngOrganization{}).Where(`"sourceId"=? AND name=? AND "nameSourceYoungId"=?`, "unit", unit, "example"), 1)
 	count(tx.Model(&youngOrgMember{}).Where(`"eventId"=?`, original.ID), 5)
 
+	// An older import may have recorded a source link without its canonical
+	// organization and membership. Repair that link outside the current list.
+	historical := read("drops")
+	legacyLink := youngOrgSource{historical.ID, "organizer", "restored-history", previous}
+	const historicalName = `Verified, "历史组织"`
+	if err := tx.Create(&legacyLink).Error; err != nil {
+		t.Fatal(err)
+	}
+
 	// A complete empty sponsor list removes both sponsors. Partial or absent
 	// organizer and organizing-unit data preserve the earlier observations.
 	next := base.Add(time.Minute)
@@ -91,6 +100,7 @@ func TestPostgresYoungFreshnessAndOrganizationEvidence(t *testing.T) {
 	plan.Names = []YoungOrganizationName{
 		{SourceID: "sponsor", Name: "older", ObservedAt: previous.Add(-time.Minute), SHA256: strings.Repeat("b", 64)},
 		{SourceID: "unit", Name: "checked", ObservedAt: previous, SHA256: strings.Repeat("b", 64)},
+		{SourceID: legacyLink.SourceID, Name: historicalName, ObservedAt: previous, SHA256: strings.Repeat("c", 64)},
 	}
 	observed.Payload = `{"source":2}`
 	expired := observed
@@ -118,6 +128,8 @@ func TestPostgresYoungFreshnessAndOrganizationEvidence(t *testing.T) {
 	}
 	count(tx.Model(&youngOrganization{}).Where(`"sourceId"=? AND name=?`, "sponsor", "authoritative"), 1)
 	count(tx.Model(&youngOrganization{}).Where(`"sourceId"=? AND name=? AND "nameSourceYoungId" IS NULL`, "unit", "checked"), 1)
+	count(tx.Model(&youngOrgMember{}).Where(`"eventId"=? AND role=? AND "organizationSourceId"=?`, historical.ID, legacyLink.Role, legacyLink.SourceID), 1)
+	count(tx.Model(&youngOrganization{}).Where(`"sourceId"=? AND name=? AND "nameSourceSha256"=?`, legacyLink.SourceID, historicalName, strings.Repeat("c", 64)), 1)
 	count(tx.Table("YoungEventObservation").Where(`"eventId"=? AND payload=?::jsonb`, original.ID, `{"source":1}`), 1)
 	count(tx.Table("YoungEventObservation").Where(`"eventId"=?`, original.ID), 1)
 }

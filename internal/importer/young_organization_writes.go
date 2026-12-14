@@ -151,31 +151,42 @@ func writeYoungSources(tx *gorm.DB, events []activity, eventIDs map[string]int64
 }
 
 func associateYoungSources(tx *gorm.DB, names map[string]YoungOrganizationName) error {
+	ids := make(TextArray, 0, len(names))
+	labels := make(TextArray, 0, len(names))
+	observed := make(TextArray, 0, len(names))
+	hashes := make(TextArray, 0, len(names))
+	for id, name := range names {
+		ids = append(ids, id)
+		labels = append(labels, name.Name)
+		observed = append(observed, name.ObservedAt.Format(time.RFC3339Nano))
+		hashes = append(hashes, name.SHA256)
+	}
 	// Include links left by an older worker before canonical organizations existed.
-	return eachYoungLink(tx, false, nil, func(page []youngOrgSource) error {
-		seen := map[string]bool{}
-		var orgs []youngOrganization
-		members := make([]youngOrgMember, len(page))
-		for i, row := range page {
-			members[i] = youngOrgMember{row.EventID, row.Role, row.SourceID}
-			if seen[row.SourceID] {
-				continue
-			}
-			seen[row.SourceID] = true
-			item := youngOrganization{SourceID: row.SourceID}
-			if name, ok := names[row.SourceID]; ok {
-				item.Name = &name.Name
-				item.ObservedAt = &name.ObservedAt
-				item.Hash = &name.SHA256
-			}
-			orgs = append(orgs, item)
-		}
-		ignore := clause.OnConflict{DoNothing: true}
-		if err := tx.Clauses(ignore).Create(&orgs).Error; err != nil {
-			return err
-		}
-		return tx.Clauses(ignore).Create(&members).Error
-	})
+	err := tx.Exec(`INSERT INTO "YoungOrganization" ("sourceId", name, "nameObservedAt", "nameSourceSha256")
+SELECT missing."sourceId", evidence.name, evidence.observed, evidence.sha
+FROM (
+    SELECT DISTINCT source."sourceId"
+    FROM "YoungEventOrganizationSource" AS source
+    WHERE NOT EXISTS (
+        SELECT 1 FROM "YoungOrganization" AS current
+        WHERE current."sourceId" = source."sourceId"
+    )
+) AS missing
+LEFT JOIN unnest(?::text[], ?::text[], ?::timestamp[], ?::text[]) AS evidence(id, name, observed, sha)
+    ON evidence.id = missing."sourceId"
+ON CONFLICT ("sourceId") DO NOTHING`, ids, labels, observed, hashes).Error
+	if err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO "YoungEventOrganizationMember" ("eventId", role, "organizationSourceId")
+SELECT source."eventId", source.role, source."sourceId"
+FROM "YoungEventOrganizationSource" AS source
+WHERE NOT EXISTS (
+    SELECT 1 FROM "YoungEventOrganizationMember" AS current
+    WHERE current."eventId" = source."eventId" AND current.role = source.role
+        AND current."organizationSourceId" = source."sourceId"
+)
+ON CONFLICT ("eventId", role, "organizationSourceId") DO NOTHING`).Error
 }
 
 type youngUnitName struct {
