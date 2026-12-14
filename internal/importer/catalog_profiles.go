@@ -34,11 +34,12 @@ func (p OfficialProfile) PayloadJSON() (string, error) {
 	if p.compressed == nil {
 		return p.document, nil
 	}
-	data, err := p.payloadBytes()
+	data, err := p.payloadBytes(nil)
 	return string(data), err
 }
 
-func (p OfficialProfile) payloadBytes() ([]byte, error) {
+// A decoded document may share dst. Callers retaining documents pass nil.
+func (p OfficialProfile) payloadBytes(dst []byte) ([]byte, error) {
 	if p.compressed == nil {
 		return []byte(p.document), nil
 	}
@@ -49,7 +50,7 @@ func (p OfficialProfile) payloadBytes() ([]byte, error) {
 	if err != nil || length != p.documentSize {
 		return nil, io.ErrUnexpectedEOF
 	}
-	body, err := p.dictionary.Decode(nil, p.compressed)
+	body, err := p.dictionary.Decode(dst, p.compressed)
 	if err != nil {
 		return nil, err
 	}

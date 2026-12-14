@@ -131,6 +131,15 @@ func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
 	if got, err := first.PayloadJSON(); err != nil || got != original {
 		t.Fatalf("scratch buffer reuse changed an earlier profile: %v", err)
 	}
+	buffer := make([]byte, len(original))
+	firstBody, err := first.payloadBytes(buffer)
+	if err != nil || string(firstBody) != original || &firstBody[0] != &buffer[0] {
+		t.Fatalf("could not reuse decode buffer for the first profile: %v", err)
+	}
+	secondBody, err := second.payloadBytes(firstBody)
+	if err != nil || string(secondBody) != strings.Repeat("另一门课程", 2048) || &secondBody[0] != &buffer[0] {
+		t.Fatalf("could not reuse decode buffer for the shorter profile: %v", err)
+	}
 	missing := first
 	missing.dictionary = nil
 	if _, err := missing.PayloadJSON(); err == nil {
@@ -139,6 +148,9 @@ func TestProfileBlocksRetainIndependentDocuments(t *testing.T) {
 	first.checksum ^= 1
 	if _, err := first.PayloadJSON(); err == nil {
 		t.Fatal("accepted well-formed data with the wrong checksum")
+	}
+	if _, err := first.payloadBytes(secondBody); err == nil {
+		t.Fatal("reused decode buffer bypassed the checksum")
 	}
 }
 

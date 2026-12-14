@@ -92,11 +92,23 @@ func (d groupHash) profiles(ctx context.Context, rows []OfficialProfile, section
 	}
 	slices.SortFunc(ordered, func(a, b item) int { return strings.Compare(a.key, b.key) })
 	io.WriteString(d, "[")
+	var scratch []byte
 	for _, entry := range ordered {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := d.writeProfile(entry.row, section); err != nil {
+		doc := entry.row.document
+		if entry.row.compressed != nil {
+			body, err := entry.row.payloadBytes(scratch)
+			if err != nil {
+				return err
+			}
+			doc = string(body)
+			if cap(body) <= maxPooledProfileBytes {
+				scratch = body
+			}
+		}
+		if err := d.writeProfile(entry.row, doc, section); err != nil {
 			return err
 		}
 		io.WriteString(d, "\n")
@@ -105,11 +117,7 @@ func (d groupHash) profiles(ctx context.Context, rows []OfficialProfile, section
 	return nil
 }
 
-func (d groupHash) writeProfile(p *OfficialProfile, section bool) error {
-	doc, err := p.PayloadJSON()
-	if err != nil {
-		return err
-	}
+func (d groupHash) writeProfile(p *OfficialProfile, doc string, section bool) error {
 	write := func(line []byte) { d.Write(line) }
 	if section {
 		return withProfileJSON(struct {
