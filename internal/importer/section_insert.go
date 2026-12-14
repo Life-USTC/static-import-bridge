@@ -91,7 +91,7 @@ func upsertProfiledSections(tx *gorm.DB, rows []Section, profiles map[int64]*Off
 		documents := make([][]byte, len(batch))
 		for i := range batch {
 			keys[i] = batch[i].JwID
-			data, err := profiles[keys[i]].payloadBytes()
+			data, err := profiles[keys[i]].payloadBytes(nil)
 			if err != nil {
 				return nil, err
 			}
