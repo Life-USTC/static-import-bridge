@@ -94,14 +94,15 @@ func (w Worker) once(ctx context.Context, reconcile bool) (string, error) {
 		applied := report.Mode == "apply" && (report.Outcome == "committed" || report.Outcome == "unchanged") && (job == nil || matches)
 		// Database errors, HTTP bodies and connection details stay out of
 		// both the persistent queue and the process log.
-		log.Print("static import failed: ", failureReason(applied, importErr))
+		code, reason := failureDetails(applied, importErr)
+		log.Print("static import failed: ", reason)
 		if job == nil {
 			return "reconciled", nil
 		}
 		if !applied {
-			return "failed", w.Queue.Finish(ctx, job, "import_failed", nil)
+			return "failed", w.Queue.Finish(ctx, job, code, nil)
 		}
-		failure = "cache_acknowledgment_failed"
+		failure = code
 	}
 	if job == nil {
 		log.Print("static import: ", report.Outcome)
@@ -134,19 +135,21 @@ func samePublication(job *Delivery, report importer.Report) bool {
 	return err == nil && expected.Equal(actual)
 }
 
-func failureReason(applied bool, err error) string {
+func failureDetails(applied bool, err error) (code, reason string) {
 	switch {
 	case applied:
-		return "cache acknowledgment failed"
+		return "cache_acknowledgment_failed", "cache acknowledgment failed"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline exceeded"
+		return "deadline_exceeded", "deadline exceeded"
+	case errors.Is(err, importer.ErrDeliveryManifestMismatch):
+		return "manifest_identity_mismatch", "published manifest differs from queued delivery"
 	case errors.Is(err, importer.ErrStale):
-		return "stale publication"
+		return "stale_publication", "stale publication"
 	case errors.Is(err, importer.ErrBusy):
-		return "import lease busy"
+		return "import_lease_busy", "import lease busy"
 	case errors.Is(err, importer.ErrConflict), errors.Is(err, importer.ErrIdentity), errors.Is(err, importer.ErrRevision):
-		return "incompatible publication"
+		return "incompatible_publication", "incompatible publication"
 	default:
-		return "publication could not be imported"
+		return "import_failed", "publication could not be imported"
 	}
 }

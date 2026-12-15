@@ -195,6 +195,16 @@ give a redacted failure category and reconciliation outcome. If the manifest
 has advanced, the older delivery may fail while a newer delivery or periodic
 reconciliation imports the current publication.
 
+The queue retains the latest failure category in `last_error`.
+`manifest_identity_mismatch` means the published manifest differs from the
+signed delivery's SHA-256 or generation before the worker downloads the
+artifact or starts a database transaction. `stale_publication` means the
+database already holds a newer generation. Other recognized pre-commit
+failures use `deadline_exceeded`, `import_lease_busy` or
+`incompatible_publication`. Use the process logs for the timing of earlier
+attempts. Existing `import_failed` entries and unclassified errors remain
+generic.
+
 Compare the generation and raw SHA-256 in the queue row's `report_json`
 with the `global` row of Server's `StaticImportState`. The outcome
 `committed` means the worker wrote the generation. An `unchanged` outcome
