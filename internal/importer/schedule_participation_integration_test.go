@@ -44,8 +44,8 @@ UPDATE metadata SET value='%[2]s' WHERE key='generated_at';`
 	}{
 		{"first", [3]int{41, 42, 43}, "NULL"},
 		{"reversed", [3]int{43, 42, 41}, "NULL"},
-		{"rotated", [3]int{42, 43, 41}, "NULL"},
-		{"corrected flag", [3]int{42, 43, 41}, "0"},
+		{"rotated", [3]int{43, 41, 42}, "NULL"},
+		{"corrected flag", [3]int{43, 41, 42}, "0"},
 	} {
 		if !t.Run(trial.name, func(t *testing.T) {
 			// SQLite visits store IDs in order, so assigning new IDs changes the
