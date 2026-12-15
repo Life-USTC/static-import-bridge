@@ -34,6 +34,9 @@ type CachePurge struct {
 	AllowSkip bool
 }
 
+// ErrDeliveryManifestMismatch means the published manifest failed the queued identity check.
+var ErrDeliveryManifestMismatch = errors.New("published manifest differs from queued delivery")
+
 // ImportFile is the single-run entry point for an existing local snapshot.
 // It does not prune the worker cache or bypass generation and purge checks.
 func ImportFile(ctx context.Context, db *gorm.DB, client *http.Client, path string, dryRun bool, purge CachePurge) (Report, error) {
@@ -64,7 +67,7 @@ func (d Delivery) Process(ctx context.Context, db *gorm.DB, client *http.Client)
 	if d.ExpectedSHA256 != "" || d.ExpectedGeneratedAt != "" {
 		expected, err := ParseSnapshotTime(d.ExpectedGeneratedAt, now)
 		if err != nil || !expected.Equal(stamp) || submillis(d.ExpectedGeneratedAt) != submillis(m.GeneratedAt) || d.ExpectedSHA256 != m.Snapshot.SHA256 {
-			return Report{}, errors.New("published manifest differs from queued delivery")
+			return Report{}, ErrDeliveryManifestMismatch
 		}
 	}
 	generation := Generation{stamp, m.Snapshot.SHA256, TransformRevision}

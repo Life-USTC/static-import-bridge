@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Life-USTC/static-import-bridge/internal/importer"
+	"github.com/Life-USTC/static-import-bridge/internal/snapshot"
 )
 
 func testQueue(t *testing.T) *Queue {
@@ -334,6 +336,102 @@ func TestWorkerRetainsVerifiedReceiptAfterCacheFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerRecordsManifestIdentityMismatch(t *testing.T) {
+	queued := delivery()
+	stamp := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
+	queued.GeneratedAt = stamp.Add(time.Microsecond).Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name, digest, generatedAt string
+	}{
+		{"new publication", strings.Repeat("b", 64), stamp.Add(time.Minute).Format(time.RFC3339Nano)},
+		{"different digest at the same time", strings.Repeat("b", 64), queued.GeneratedAt},
+		{"different fraction within the same millisecond", queued.SnapshotSHA256, stamp.Add(2 * time.Microsecond).Format(time.RFC3339Nano)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := snapshot.Manifest{
+				Version: 1, Schema: "6", GeneratedAt: tc.generatedAt, Health: "complete",
+				Availability: snapshot.Availability{Curriculum: []int64{}, Exams: []int64{}},
+				Snapshot:     snapshot.Artifact{SHA256: tc.digest, Size: 10},
+				Compressed: snapshot.CompressedArtifact{
+					Artifact: snapshot.Artifact{SHA256: strings.Repeat("c", 64), Size: 20},
+					URL:      "snapshot.sqlite.gz",
+				},
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != "/snapshot-manifest.json" {
+					t.Errorf("unexpected artifact request: %s", request.URL.Path)
+					http.NotFound(response, request)
+					return
+				}
+				if err := json.NewEncoder(response).Encode(manifest); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			queue := testQueue(t)
+			job := queued
+			job.ManifestURL = server.URL + "/snapshot-manifest.json"
+			if _, err := queue.Enqueue(t.Context(), job); err != nil {
+				t.Fatal(err)
+			}
+			worker := Worker{Queue: queue, Process: func(ctx context.Context, request importer.Delivery) (importer.Report, error) {
+				// A mismatch must be rejected before opening an import transaction.
+				return request.Process(ctx, nil, server.Client())
+			}}
+			outcome, err := worker.once(t.Context(), false)
+			if err != nil || outcome != "failed" {
+				t.Fatalf("outcome = %q, error = %v", outcome, err)
+			}
+			var row Delivery
+			if err = queue.db.First(&row, "id = ?", job.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if row.LastError != "manifest_identity_mismatch" || row.Status != "pending" ||
+				row.Attempts != 1 || row.NextAttemptAt-row.UpdatedAt != 60 || row.ReportJSON != "{}" {
+				t.Fatalf("unexpected failed delivery: %+v", row)
+			}
+		})
+	}
+}
+
+func TestWorkerRecordsKnownPreImportFailureCategories(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{context.DeadlineExceeded, "deadline_exceeded"},
+		{importer.ErrStale, "stale_publication"},
+		{importer.ErrBusy, "import_lease_busy"},
+		{importer.ErrConflict, "incompatible_publication"},
+		{importer.ErrIdentity, "incompatible_publication"},
+		{importer.ErrRevision, "incompatible_publication"},
+		{errors.New("unknown private failure"), "import_failed"},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			queue := testQueue(t)
+			job := delivery()
+			if _, err := queue.Enqueue(t.Context(), job); err != nil {
+				t.Fatal(err)
+			}
+			worker := Worker{Queue: queue, Process: func(context.Context, importer.Delivery) (importer.Report, error) {
+				return importer.Report{}, fmt.Errorf("private diagnostic: %w", tc.err)
+			}}
+			outcome, err := worker.once(t.Context(), false)
+			if err != nil || outcome != "failed" {
+				t.Fatalf("outcome = %q, error = %v", outcome, err)
+			}
+			var row Delivery
+			if err = queue.db.First(&row, "id = ?", job.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if row.LastError != tc.code || row.ReportJSON != "{}" {
+				t.Fatalf("recorded outcome = %q, report = %s", row.LastError, row.ReportJSON)
+			}
+		})
+	}
+}
+
 func TestWorkerCancellationDuringPolling(t *testing.T) {
 	q := testQueue(t)
 	ctx, cancel := context.WithCancel(t.Context())
