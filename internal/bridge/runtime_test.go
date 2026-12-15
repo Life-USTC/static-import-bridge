@@ -4,10 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Life-USTC/static-import-bridge/internal/importer"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Life-USTC/static-import-bridge/internal/importer"
 )
 
 func testQueue(t *testing.T) *Queue {
@@ -268,6 +269,69 @@ func TestWorkerPollsAndReconcilesWithoutLeakingReports(t *testing.T) {
 	}
 	if item.Status != "pending" || item.LastError != "import_failed" || item.ReportJSON != "{}" || item.NextAttemptAt-item.UpdatedAt != 60 {
 		t.Fatal("unsafe retry state")
+	}
+}
+func TestWorkerRetainsVerifiedReceiptAfterCacheFailure(t *testing.T) {
+	d := delivery()
+	for _, tc := range []struct {
+		name, mode, outcome, sha, generatedAt string
+		verified                              bool
+	}{
+		{"committed", "apply", "committed", d.SnapshotSHA256, d.GeneratedAt, true},
+		{"already applied", "apply", "unchanged", d.SnapshotSHA256, "2026-11-26T08:00:00+08:00", true},
+		{"wrong SHA", "apply", "committed", strings.Repeat("b", 64), d.GeneratedAt, false},
+		{"wrong time", "apply", "committed", d.SnapshotSHA256, "2026-11-26T00:00:00.000001Z", false},
+		{"not applied", "apply", "rolled-back", d.SnapshotSHA256, d.GeneratedAt, false},
+		{"wrong mode", "dry-run", "unchanged", d.SnapshotSHA256, d.GeneratedAt, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := testQueue(t)
+			ctx := t.Context()
+			if _, err := q.Enqueue(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			report := importer.Report{
+				Mode: tc.mode, Outcome: tc.outcome,
+				Snapshot: importer.ImportSnapshot{SHA256: tc.sha, GeneratedAt: tc.generatedAt},
+			}
+			w := Worker{Queue: q, Process: func(context.Context, importer.Delivery) (importer.Report, error) {
+				return report, errors.New("private upstream error")
+			}}
+			assertRetry := func(failure string, delay float64) Delivery {
+				t.Helper()
+				outcome, err := w.once(ctx, false)
+				if err != nil || outcome != "failed" {
+					t.Fatalf("outcome = %q, error = %v", outcome, err)
+				}
+				var item Delivery
+				if err := q.db.First(&item).Error; err != nil {
+					t.Fatal(err)
+				}
+				if item.Status != "pending" || item.LastError != failure || item.NextAttemptAt-item.UpdatedAt != delay {
+					t.Fatalf("unexpected retry state: %+v", item)
+				}
+				return item
+			}
+			if !tc.verified {
+				if item := assertRetry("import_failed", 60); item.ReportJSON != "{}" {
+					t.Fatalf("unverified receipt persisted: %s", item.ReportJSON)
+				}
+				return
+			}
+			item := assertRetry("cache_acknowledgment_failed", 60)
+			var saved importer.Report
+			if err := json.Unmarshal([]byte(item.ReportJSON), &saved); err != nil || saved.Mode != report.Mode || saved.Outcome != report.Outcome || saved.Snapshot != report.Snapshot {
+				t.Fatalf("incorrect database receipt: %s (%v)", item.ReportJSON, err)
+			}
+			if err := q.db.Model(&item).Update("next_attempt_at", 0).Error; err != nil {
+				t.Fatal(err)
+			}
+			// A later pre-commit failure must not erase the earlier database receipt.
+			report = importer.Report{}
+			if retry := assertRetry("import_failed", 120); retry.ReportJSON != item.ReportJSON {
+				t.Fatalf("lost earlier database receipt: %s", retry.ReportJSON)
+			}
+		})
 	}
 }
 func TestWorkerCancellationDuringPolling(t *testing.T) {

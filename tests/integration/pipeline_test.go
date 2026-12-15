@@ -60,9 +60,15 @@ func TestWorker(t *testing.T) {
 
 	w := startWorker(t, binary, root, server.URL)
 	w.until(t, "post-commit purge failure", func() bool {
-		return scalar[bool](t, queue, `SELECT status='pending' AND attempts=2 AND last_error='import_failed' FROM deliveries WHERE id=?`, first)
+		return scalar[bool](t, queue, `SELECT status='pending' AND attempts=2 AND last_error='cache_acknowledgment_failed' FROM deliveries WHERE id=?`, first)
 	})
-	if scalar[string](t, owner, `SELECT "snapshotSha256" FROM "StaticImportState" WHERE id='global'`) != p.current.Load().sha {
+	current := p.current.Load()
+	if !scalar[bool](t, queue, `SELECT json_extract(report_json,'$.outcome')='committed'
+        AND json_extract(report_json,'$.snapshot.sha256')=? AND json_extract(report_json,'$.snapshot.generatedAt')=?
+        FROM deliveries WHERE id=?`, current.sha, current.generated, first) {
+		t.Fatal("queue did not retain the committed generation's report")
+	}
+	if scalar[string](t, owner, `SELECT "snapshotSha256" FROM "StaticImportState" WHERE id='global'`) != current.sha {
 		t.Fatal("failed purge lost the committed generation")
 	}
 	downloads := p.downloads.Load()

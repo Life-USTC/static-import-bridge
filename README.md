@@ -195,12 +195,18 @@ give a redacted failure category and reconciliation outcome. If the manifest
 has advanced, the older delivery may fail while a newer delivery or periodic
 reconciliation imports the current publication.
 
-Compare the generation and raw SHA-256 in the successful row's `report_json`
+Compare the generation and raw SHA-256 in the queue row's `report_json`
 with the `global` row of Server's `StaticImportState`. The outcome
 `committed` means the worker wrote the generation. An `unchanged` outcome
-means it found that generation already applied. In both cases verify a
-matching `purge:catalog:` receipt. Its generation timestamp must match the
-global row's update time. An interrupted purge can be retried safely.
+means it found that generation already applied. After a database confirmation,
+a cache acknowledgment error sets `last_error` to `cache_acknowledgment_failed`
+and retains `report_json`. The status still follows the normal retry and
+failure rules. A later failure can leave the earlier database report in place.
+
+Use `status='succeeded'` for a completed queue delivery. To verify cache
+invalidation for the applied generation, check a matching `purge:catalog:`
+receipt against the global row's update time. An interrupted purge can be
+retried safely.
 
 ## Release and rollback
 
