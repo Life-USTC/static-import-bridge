@@ -34,7 +34,10 @@ On Linux the worker can check the queue as soon as the SQLite write-ahead
 log changes. Only a committed, eligible queue entry can start a delivery.
 If file notifications are unavailable or missed, the worker still checks
 500 ms after each delivery and every five seconds while idle.
-It reconciles the configured manifest every five minutes while idle.
+It reconciles the configured manifest every five minutes while idle. A
+successful signed delivery starts a new interval. A failed signed delivery
+keeps the existing deadline. When a failed delivery is the first action at
+startup, the initial fallback waits for the usual interval.
 
 A failed delivery retries with backoff for up to five attempts. Each attempt
 has a 45-minute deadline. An interrupted transaction rolls back when the

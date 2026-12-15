@@ -40,7 +40,9 @@ func (w Worker) poll(ctx context.Context, hints <-chan struct{}) error {
 			// is recovered before the next claim.
 			return errors.New("cannot persist delivery state")
 		}
-		if outcome != "" {
+		// A failed signed delivery keeps an established fallback deadline.
+		// At startup, wait before making another manifest request after a failure.
+		if outcome == "succeeded" || outcome == "reconciled" || (outcome == "failed" && reconcileAt.IsZero()) {
 			reconcileAt = time.Now().Add(5 * time.Minute)
 		}
 		// An early hint can lead to an empty claim. Keep the original
