@@ -136,10 +136,18 @@ func (q *Queue) Finish(ctx context.Context, d *Delivery, failure string, report 
 	status, now := "succeeded", epoch()
 	next := now
 	if failure != "" {
-		status, report = "failed", json.RawMessage(`{}`)
+		status = "failed"
 		if d.Attempts < 5 {
 			status = "pending"
 			next += float64(min(900, (1<<d.Attempts)*30))
+		}
+		// A failed attempt without a new report leaves any prior receipt
+		// for this delivery intact.
+		if report == nil {
+			report = json.RawMessage(d.ReportJSON)
+			if !json.Valid(report) {
+				report = json.RawMessage(`{}`)
+			}
 		}
 	}
 	if !json.Valid(report) {

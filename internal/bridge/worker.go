@@ -86,20 +86,28 @@ func (w Worker) once(ctx context.Context, reconcile bool) (string, error) {
 		// Leave the row running so recovery can retry the same delivery.
 		return "", ctx.Err()
 	}
+	matches := job != nil && samePublication(job, report)
+	failure := ""
 	if importErr != nil {
+		// Process returns an applied report with an error only once the
+		// database has confirmed the generation and cache acknowledgment failed.
+		applied := report.Mode == "apply" && (report.Outcome == "committed" || report.Outcome == "unchanged") && (job == nil || matches)
 		// Database errors, HTTP bodies and connection details stay out of
 		// both the persistent queue and the process log.
-		log.Print("static import failed: ", failureReason(report, importErr))
+		log.Print("static import failed: ", failureReason(applied, importErr))
 		if job == nil {
 			return "reconciled", nil
 		}
-		return "failed", w.Queue.Finish(ctx, job, "import_failed", nil)
+		if !applied {
+			return "failed", w.Queue.Finish(ctx, job, "import_failed", nil)
+		}
+		failure = "cache_acknowledgment_failed"
 	}
 	if job == nil {
 		log.Print("static import: ", report.Outcome)
 		return "reconciled", nil
 	}
-	if !samePublication(job, report) {
+	if !matches {
 		log.Print("static import failed: snapshot identity mismatch")
 		return "failed", w.Queue.Finish(ctx, job, "snapshot_identity_mismatch", nil)
 	}
@@ -107,8 +115,11 @@ func (w Worker) once(ctx context.Context, reconcile bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = w.Queue.Finish(ctx, job, "", body); err != nil {
+	if err = w.Queue.Finish(ctx, job, failure, body); err != nil {
 		return "", err
+	}
+	if failure != "" {
+		return "failed", nil
 	}
 	log.Print("static import: ", report.Outcome)
 	return "succeeded", nil
@@ -123,8 +134,10 @@ func samePublication(job *Delivery, report importer.Report) bool {
 	return err == nil && expected.Equal(actual)
 }
 
-func failureReason(report importer.Report, err error) string {
+func failureReason(applied bool, err error) string {
 	switch {
+	case applied:
+		return "cache acknowledgment failed"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline exceeded"
 	case errors.Is(err, importer.ErrStale):
@@ -133,8 +146,6 @@ func failureReason(report importer.Report, err error) string {
 		return "import lease busy"
 	case errors.Is(err, importer.ErrConflict), errors.Is(err, importer.ErrIdentity), errors.Is(err, importer.ErrRevision):
 		return "incompatible publication"
-	case report.Outcome == "committed" || report.Outcome == "unchanged":
-		return "cache acknowledgment failed"
 	default:
 		return "publication could not be imported"
 	}
