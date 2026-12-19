@@ -8,10 +8,11 @@
     name is absent. Published monitor records contain only jwId, nameCn and nameEn. These facts do not
     establish account links and never include contact details or personal participation state.'
   acceptance:
-    given: Source exam metadata contains grades, a class name and three monitors including equal names,
+    given: A 15-digit exam identifier accompanies grades, a class name and three monitors including equal names,
       absent names and private extra properties.
     when: The actual mapper and importer persist the exam and public section DTOs read both locales.
     then:
+    - Both locales expose the exact numeric identifier and a later import updates the same database row.
     - Monitor IDs distinguish same-name rows; absent names remain null and missing IDs reject mapping.
     - Only jwId/nameCn/nameEn monitor properties are published; no teacher/account identities are synthesized.
     - Source metadata remains exact and fields removed in a later import clear previous values.

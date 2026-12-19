@@ -242,7 +242,7 @@ it("section.empty-semester-retirement", {
       include: { examRooms: true },
     }),
   ).toMatchObject({
-    jwId: coveredExamJwId,
+    jwId: BigInt(coveredExamJwId),
     examTakeCount: 25,
     startTime: 900,
     endTime: 1100,

@@ -183,12 +183,13 @@ fixtures independent of the production mappers. Test paths in
 
 Server owns migrations, schema and roles. CI uses Bun and Node for Server's
 migration tools and application test harness. The released image contains
-neither toolchain. Pull requests use the pinned Server schema. The daily
-database job and the manual **Test against Server main** option use Server
-main with the harness pinned by `SERVER_TEST_HARNESS_REF`. Update the schema
-pin after a compatible Server migration is deployed. Preserve a rollback
-window for the previous writer. For a new snapshot format, release a reader
-compatible with both formats before switching Static.
+neither toolchain. Pull requests use the pinned Server schema, section reader
+and response schemas together. The daily database job and the manual
+**Test against Server main** option use these files from Server main.
+`SERVER_TEST_HARNESS_REF` keeps the older Vitest fixtures available.
+Update the schema pin after a compatible Server migration is deployed.
+Preserve a rollback window for the previous writer. For a new snapshot
+format, release a reader compatible with both formats before switching Static.
 
 ## Following a publication
 

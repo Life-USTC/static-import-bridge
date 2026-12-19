@@ -1,28 +1,15 @@
-import {
-  sectionInclude,
-  teacherAssignmentPublicSelect,
-  teacherPublicReferenceSelect,
-} from "@/features/catalog/server/academic-query-includes";
-import { toSectionDetailDto } from "@/features/catalog/server/course-section-read-queries";
-import { prisma as appPrisma } from "@/lib/db/prisma";
+import { findSectionDetailByJwId } from "@/features/catalog/server/course-section-read-queries";
 import { importPublication } from "../shared/bridge-publication";
 import { staticImporterTest as it } from "../shared/static-importer-fixture";
 
 const observed = new Date("2026-07-18T04:00:00Z");
 const service = { tags: ["@StaticImport/Service"] };
-const readSection = () =>
-  appPrisma.section.findUniqueOrThrow({
-    where: { jwId: 101 },
-    include: {
-      ...sectionInclude,
-      roomType: true,
-      schedules: true,
-      scheduleGroups: true,
-      teachers: { select: teacherPublicReferenceSelect },
-      teacherAssignments: { select: teacherAssignmentPublicSelect },
-      exams: { include: { examBatch: true, examRooms: true } },
-    },
-  });
+
+async function readSection(locale: "zh-cn" | "en-us") {
+  const section = await findSectionDetailByJwId(101, locale);
+  if (!section) throw new Error("Missing imported section");
+  return section;
+}
 
 it(
   "section.source-planning-metadata",
@@ -37,8 +24,7 @@ it(
         INSERT INTO catalog_teach_lesson_list_for_teach_adminClasses VALUES (12,11,401,'源行政班');
       `);
       });
-      const row = await protocolRuntime.request(readSection);
-      const dto = toSectionDetailDto(row, "zh-cn");
+      const dto = await protocolRuntime.request(() => readSection("zh-cn"));
       expect(dto.requiredWeeks).toBe(18);
       expect(dto.catalogAdminClasses).toEqual([
         { nameCn: "源行政班", nameEn: null },
@@ -53,7 +39,10 @@ it(
   service,
   async ({ isolatedDatabase: { name, owner }, protocolRuntime, expect }) => {
     await protocolRuntime.run(async () => {
+      const examJwId = 772120261206561;
+      const setExamId = `UPDATE catalog_teach_exam_list SET id=${examJwId};`;
       const monitors = `
+      ${setExamId}
       ALTER TABLE catalog_teach_exam_list ADD COLUMN grades;
       ALTER TABLE catalog_teach_exam_list ADD COLUMN adminclasseNames;
       UPDATE catalog_teach_exam_list SET grades='2025,2026', adminclasseNames='Source class';
@@ -80,9 +69,16 @@ it(
       await importPublication(name, observed, (source) =>
         source.exec(monitors),
       );
-      const row = await protocolRuntime.request(readSection);
+      const stored = await owner.exam.findUniqueOrThrow({
+        where: { jwId: BigInt(examJwId) },
+      });
       for (const locale of ["zh-cn", "en-us"] as const) {
-        const exam = toSectionDetailDto(row, locale).exams[0];
+        const section = await protocolRuntime.request(() =>
+          readSection(locale),
+        );
+        const exam = section.exams[0];
+        expect(exam.jwId).toBe(examJwId);
+        expect(exam.id).toBe(stored.id);
         expect(exam.grades).toBe("2025,2026");
         expect(exam.adminClassNames).toBe("Source class");
         expect(exam.monitors).toEqual([
@@ -94,9 +90,15 @@ it(
       expect(
         await owner.teacher.count({ where: { nameCn: "Same name" } }),
       ).toBe(0);
-      await importPublication(name, new Date(observed.getTime() + 1000));
-      const updated = await protocolRuntime.request(readSection);
-      expect(toSectionDetailDto(updated, "zh-cn").exams[0]).toMatchObject({
+      await importPublication(
+        name,
+        new Date(observed.getTime() + 1000),
+        (source) => source.exec(setExamId),
+      );
+      const updated = await protocolRuntime.request(() => readSection("zh-cn"));
+      expect(updated.exams[0]).toMatchObject({
+        id: stored.id,
+        jwId: examJwId,
         grades: null,
         adminClassNames: null,
         monitors: [],
