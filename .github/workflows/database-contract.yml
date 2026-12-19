@@ -51,7 +51,18 @@ jobs:
           repository: Life-USTC/server
           ref: ${{ (github.event_name == 'schedule' || inputs.server_main) && 'main' || steps.pin.outputs.SERVER_CONTRACT_REF }}
           path: current-contract
-          sparse-checkout: prisma
+          # Exercise the section reader and its wire schemas from the same
+          # revision as the database. The pinned Vitest harness predates bigint exams.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /prisma/
+            /prisma.config.ts
+            /src/features/catalog/server/course-section-read-queries.ts
+            /src/features/catalog/server/academic-summary-dto-mappers.ts
+            /src/lib/academic-campus.ts
+            /src/lib/api/schemas/academic-section-detail-response-schemas.ts
+            /src/lib/api/schemas/academic-exam-response-schemas.ts
+            /src/lib/api/schemas/response-schema-primitives.ts
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -66,6 +77,7 @@ jobs:
           rm -rf schema/prisma
           cp -R current-contract/prisma schema/
           cp current-contract/prisma.config.ts schema/
+          cp -R current-contract/src/. schema/src/
           cp -R bridge/contract/tests/. schema/tests/
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
