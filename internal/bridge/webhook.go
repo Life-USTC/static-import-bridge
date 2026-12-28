@@ -17,6 +17,7 @@ import (
 var deliveryID = regexp.MustCompile(`^[A-Za-z0-9-]{16,80}$`)
 var snapshotSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var timestampDigits = regexp.MustCompile(`^[0-9]+$`)
+var releaseManifestPath = regexp.MustCompile(`^/Life-USTC/static/releases/(?:latest/download|download/[^/]+)/manifest\.json$`)
 
 const maxBody = 16384
 
@@ -100,11 +101,18 @@ func notification(id, host string, body []byte) (Delivery, bool) {
 	generated, _ := metadata["generatedAt"].(string)
 	u, err := url.Parse(manifest)
 	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), host) || u.User != nil ||
-		!strings.HasSuffix(u.EscapedPath(), "/snapshot-manifest.json") || !snapshotSHA.MatchString(sha) {
+		!validManifestPath(u, host) || !snapshotSHA.MatchString(sha) {
 		return Delivery{}, false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, generated); err != nil {
 		return Delivery{}, false
 	}
 	return Delivery{ID: id, ManifestURL: manifest, SnapshotSHA256: sha, GeneratedAt: generated}, true
+}
+
+func validManifestPath(u *url.URL, host string) bool {
+	if strings.EqualFold(host, "github.com") {
+		return releaseManifestPath.MatchString(u.EscapedPath())
+	}
+	return strings.HasSuffix(u.EscapedPath(), "/snapshot-manifest.json")
 }

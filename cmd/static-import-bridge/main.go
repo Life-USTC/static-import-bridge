@@ -54,7 +54,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer queue.Close()
-		handler := bridge.Webhook(queue, secret, env("STATIC_IMPORT_ALLOWED_HOST", "static.life-ustc.tiankaima.dev"))
+		handler := bridge.Webhook(queue, secret, env("STATIC_IMPORT_ALLOWED_HOST", "github.com"))
 		return serve(ctx, handler)
 	case "worker", "load", "load-manifest":
 		return importCommand(ctx, mode)
