@@ -210,6 +210,24 @@ func TestSignedDeliveryThroughWorker(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 }
+
+func TestWebhookAcceptsReleaseWithLegacyPagesHost(t *testing.T) {
+	q := testQueue(t)
+	handler := Webhook(q, "secret", "static.life-ustc.tiankaima.dev")
+	body := []byte(fmt.Sprintf(`{"manifestUrl":%q,"sha256":%q,"generatedAt":%q}`,
+		"https://github.com/Life-USTC/static/releases/latest/download/manifest.json",
+		delivery().SnapshotSHA256, delivery().GeneratedAt))
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	r := httptest.NewRequest("POST", "/api/static-import", bytes.NewReader(body))
+	r.Header.Set("X-Static-Import-Timestamp", timestamp)
+	r.Header.Set("X-Static-Import-Delivery", delivery().ID)
+	r.Header.Set("X-Static-Import-Signature", Signature("secret", timestamp, delivery().ID, body))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+}
 func TestCanceledClaimCannotFinishRecoveredAttempt(t *testing.T) {
 	q := testQueue(t)
 	ctx := t.Context()

@@ -100,14 +100,24 @@ func notification(id, host string, body []byte) (Delivery, bool) {
 	sha, _ := metadata["sha256"].(string)
 	generated, _ := metadata["generatedAt"].(string)
 	u, err := url.Parse(manifest)
-	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), host) || u.User != nil ||
-		!validManifestPath(u, host) || !snapshotSHA.MatchString(sha) {
+	if err != nil || u.Scheme != "https" || u.User != nil ||
+		!validManifestHostAndPath(u, host) || !snapshotSHA.MatchString(sha) {
 		return Delivery{}, false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, generated); err != nil {
 		return Delivery{}, false
 	}
 	return Delivery{ID: id, ManifestURL: manifest, SnapshotSHA256: sha, GeneratedAt: generated}, true
+}
+
+func validManifestHostAndPath(u *url.URL, host string) bool {
+	if strings.EqualFold(u.Hostname(), host) {
+		return validManifestPath(u, host)
+	}
+	// Hosts installed before the Release migration retain the Pages host in
+	// their compose environment. Continue accepting the fixed GitHub Release
+	// endpoint while the updater rolls out the new configuration.
+	return strings.EqualFold(u.Hostname(), "github.com") && releaseManifestPath.MatchString(u.EscapedPath())
 }
 
 func validManifestPath(u *url.URL, host string) bool {
