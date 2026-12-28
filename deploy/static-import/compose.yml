@@ -9,7 +9,7 @@ services:
         required: true
     environment:
       STATIC_IMPORT_QUEUE_DIR: /data
-      STATIC_IMPORT_ALLOWED_HOST: static.life-ustc.tiankaima.dev
+      STATIC_IMPORT_ALLOWED_HOST: github.com
     volumes:
       - queue:/data
     ports:
@@ -41,7 +41,7 @@ services:
       STATIC_IMPORT_QUEUE_DIR: /data
       STATIC_SNAPSHOT_CACHE_DIR: /cache
       SQLITE_TMPDIR: /cache
-      STATIC_SNAPSHOT_MANIFEST_URL: https://static.life-ustc.tiankaima.dev/snapshot-manifest.json
+      STATIC_SNAPSHOT_MANIFEST_URL: https://github.com/Life-USTC/static/releases/latest/download/manifest.json
       STATIC_LOADER_DRY_RUN: "false"
     volumes:
       - queue:/data

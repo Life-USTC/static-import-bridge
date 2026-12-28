@@ -35,14 +35,21 @@ type Availability struct {
 	Curriculum []int64 `json:"unavailableCurriculumSemesterJwIds"`
 	Exams      []int64 `json:"unavailableExamSemesterJwIds"`
 }
+type BuilderStatus struct {
+	Status           string `json:"status"`
+	LastSuccessfulAt string `json:"lastSuccessfulAt"`
+	Error            string `json:"error,omitempty"`
+}
 type Manifest struct {
-	Version      int                `json:"manifestVersion"`
-	Schema       string             `json:"snapshotSchemaVersion"`
-	GeneratedAt  string             `json:"generatedAt"`
-	Health       string             `json:"health"`
-	Availability Availability       `json:"sourceAvailability"`
-	Snapshot     Artifact           `json:"snapshot"`
-	Compressed   CompressedArtifact `json:"compressedSnapshot"`
+	Version      int                      `json:"manifestVersion"`
+	Schema       string                   `json:"snapshotSchemaVersion"`
+	GeneratedAt  string                   `json:"generatedAt"`
+	Health       string                   `json:"health"`
+	Availability Availability             `json:"sourceAvailability"`
+	Retained     []int64                  `json:"retainedCurriculumSemesterJwIds"`
+	Builders     map[string]BuilderStatus `json:"builders"`
+	Snapshot     Artifact                 `json:"snapshot"`
+	Compressed   CompressedArtifact       `json:"compressedSnapshot"`
 }
 
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
