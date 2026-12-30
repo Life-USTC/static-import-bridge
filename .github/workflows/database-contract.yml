@@ -83,6 +83,7 @@ jobs:
         with:
           bun-version-file: schema/.bun-version
       - name: Apply the Server migrations and preserve a fresh database template
+        shell: bash
         working-directory: schema
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
