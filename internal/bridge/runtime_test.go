@@ -291,6 +291,48 @@ func TestWorkerPollsAndReconcilesWithoutLeakingReports(t *testing.T) {
 		t.Fatal("unsafe retry state")
 	}
 }
+
+func TestWorkerReconcilesTheReleaseFromLegacyCompose(t *testing.T) {
+	for _, tc := range []struct {
+		name, configured, want string
+		signed                 bool
+	}{
+		{"legacy Pages", legacyPagesManifestURL, latestReleaseManifestURL, false},
+		{"custom manifest", "https://static.example/snapshot-manifest.json", "https://static.example/snapshot-manifest.json", false},
+		{"signed Pages delivery", legacyPagesManifestURL, legacyPagesManifestURL, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := testQueue(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var wantSHA, wantGeneration string
+			if tc.signed {
+				job := delivery()
+				job.ManifestURL = legacyPagesManifestURL
+				if _, err := q.Enqueue(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+				wantSHA, wantGeneration = job.SnapshotSHA256, job.GeneratedAt
+			}
+			called := false
+			w := Worker{Queue: q, Request: importer.Delivery{ManifestURL: tc.configured}, Process: func(_ context.Context, input importer.Delivery) (importer.Report, error) {
+				called = true
+				if input.ManifestURL != tc.want || input.ExpectedSHA256 != wantSHA || input.ExpectedGeneratedAt != wantGeneration {
+					t.Errorf("unexpected import identity: %q, %q, %q", input.ManifestURL, input.ExpectedSHA256, input.ExpectedGeneratedAt)
+				}
+				cancel()
+				return importer.Report{}, context.Canceled
+			}}
+			if err := w.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !called {
+				t.Fatal("worker did not request a manifest")
+			}
+		})
+	}
+}
+
 func TestWorkerRetainsVerifiedReceiptAfterCacheFailure(t *testing.T) {
 	d := delivery()
 	for _, tc := range []struct {

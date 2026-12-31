@@ -193,6 +193,14 @@ format, release a reader compatible with both formats before switching Static.
 
 ## Following a publication
 
+The production worker reconciles the [latest GitHub Release manifest](https://github.com/Life-USTC/static/releases/latest/download/manifest.json)
+between signed notifications. Existing installations can still have the retired
+`https://static.life-ustc.tiankaima.dev/snapshot-manifest.json` URL in Compose
+because the image updater keeps that file. The worker maps that exact URL to
+the latest Release for periodic reconciliation. Update the installed Compose
+setting to match the bundled file and check for an `unchanged` or `committed`
+worker log entry when the queue is idle.
+
 Look up the publisher's delivery ID in the `deliveries` table in
 `queue.sqlite`. The webhook's `/healthz` reports queue counts. Worker logs
 give a redacted failure category and reconciliation outcome. If the manifest
