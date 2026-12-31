@@ -10,6 +10,11 @@ import (
 	"github.com/Life-USTC/static-import-bridge/internal/importer"
 )
 
+const (
+	legacyPagesManifestURL   = "https://static.life-ustc.tiankaima.dev/snapshot-manifest.json"
+	latestReleaseManifestURL = "https://github.com/Life-USTC/static/releases/latest/download/manifest.json"
+)
+
 // One worker owns a queue. The default manifest is reconciled periodically
 // even if no publisher notification arrives.
 type Worker struct {
@@ -21,6 +26,11 @@ type Worker struct {
 func (w Worker) Run(ctx context.Context) error {
 	if err := w.Queue.Recover(ctx); err != nil {
 		return errors.New("cannot recover interrupted deliveries")
+	}
+	// Image updates keep the installed Compose file. Reconcile the current
+	// Release when that file still points to the retired Pages manifest.
+	if w.Request.ManifestURL == legacyPagesManifestURL {
+		w.Request.ManifestURL = latestReleaseManifestURL
 	}
 	hints, stop := watchQueue(w.Queue.directory)
 	defer stop()
